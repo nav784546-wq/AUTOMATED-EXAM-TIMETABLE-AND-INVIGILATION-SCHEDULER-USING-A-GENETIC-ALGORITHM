@@ -141,3 +141,65 @@ test('buildTimetablePDFDocument generates valid PDF binary output in both layout
     /no scheduled examinations/i
   );
 });
+
+test('preparePrintableTimetableData isolates academic batches strictly and creates batchSections per department', () => {
+  const multiBatchSchedule = [
+    {
+      examId: 'b1',
+      date: '2026-05-22',
+      session: 'FN (09:30 - 12:30)',
+      subjectCode: 'PY101',
+      subjectName: 'Python',
+      department: 'BCA',
+      batch: '2024',
+      hallNumber: 'H-101',
+      invigilatorName: 'Dr. A',
+    },
+    {
+      examId: 'b2',
+      date: '2026-05-23',
+      session: 'FN (09:30 - 12:30)',
+      subjectCode: 'JV101',
+      subjectName: 'Java',
+      department: 'BCA',
+      batch: '2025',
+      hallNumber: 'H-102',
+      invigilatorName: 'Dr. B',
+    },
+    {
+      examId: 'b-missing',
+      date: '2026-05-24',
+      session: 'FN (09:30 - 12:30)',
+      subjectCode: 'OLD99',
+      subjectName: 'Legacy Paper',
+      department: 'BCA',
+      batch: '',
+      hallNumber: 'H-103',
+      invigilatorName: 'Dr. C',
+    },
+  ];
+
+  const allBatches = preparePrintableTimetableData(multiBatchSchedule);
+  assert.equal(allBatches.departmentGroups.length, 1);
+  assert.equal(allBatches.departmentGroups[0].batchSections.length, 3);
+  assert.deepEqual(
+    allBatches.departmentGroups[0].batchSections.map((s) => s.batch),
+    ['2024', '2025', 'Unassigned']
+  );
+
+  const only2024 = preparePrintableTimetableData(multiBatchSchedule, {
+    departmentFilter: 'BCA',
+    academicBatch: '2024',
+  });
+  assert.equal(only2024.rows.length, 1);
+  assert.equal(only2024.rows[0].subjectCode, 'PY101');
+  assert.equal(only2024.summary.batchLabel, 'Batch 2024');
+
+  const pdf2024 = buildTimetablePDFDocument(multiBatchSchedule, {
+    departmentFilter: 'BCA',
+    academicBatch: '2024',
+    layoutMode: 'department',
+  });
+  assert.match(pdf2024.filename, /^exam_timetable_bca_batch_2024_.*\.pdf$/);
+});
+

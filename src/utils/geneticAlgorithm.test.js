@@ -232,3 +232,152 @@ test('runGeneticAlgorithm applies custom elitismCount, tournamentSize, and early
   assert.ok(result.history.length >= 1);
 });
 
+test('runGeneticAlgorithm scope=SELECTED isolates batches strictly even with identical subject codes', () => {
+  const subjects = [
+    { id: 'bca-24-py', code: 'PY101', name: 'Python Programming', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca-24-db', code: 'DB102', name: 'DBMS', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca-25-py', code: 'PY101', name: 'Java & Python Bridge', department: 'BCA', batch: '2025', semester: 1, enrolledCount: 45 },
+    { id: 'aids-24-ml', code: 'ML201', name: 'Machine Learning', department: 'BCA (AI & DS)', batch: '2024', semester: 3, enrolledCount: 35 },
+  ];
+  const exams = subjects.map((s, i) => ({ id: `ex-${i + 1}`, subjectId: s.id }));
+  const halls = [
+    { id: 'h-1', hallNumber: 'H-101', capacity: 60, available: true },
+    { id: 'h-2', hallNumber: 'H-102', capacity: 60, available: true },
+  ];
+  const faculty = [
+    { id: 'f-1', name: 'Prof. A', department: 'BCA', available: true, maxDuties: 4 },
+    { id: 'f-2', name: 'Prof. B', department: 'BCA (AI & DS)', available: true, maxDuties: 4 },
+  ];
+  const students = [
+    { id: 's-1', regNo: '24BCA001', department: 'BCA', batch: '2024', enrolledSubjectIds: ['bca-24-py', 'bca-24-db'] },
+    { id: 's-2', regNo: '25BCA001', department: 'BCA', batch: '2025', enrolledSubjectIds: ['bca-25-py'] },
+    { id: 's-3', regNo: '24AIDS001', department: 'BCA (AI & DS)', batch: '2024', enrolledSubjectIds: ['aids-24-ml'] },
+  ];
+
+  // Dept + Batch filter
+  const bca2024 = runGeneticAlgorithm(exams, subjects, halls, faculty, students, {
+    populationSize: 20,
+    generations: 25,
+    availableDates: ['2026-11-16', '2026-11-18', '2026-11-20'],
+    scope: 'SELECTED',
+    selectedDepartments: ['BCA'],
+    selectedBatches: ['2024'],
+  });
+  assert.deepEqual(
+    bca2024.schedule.map((item) => item.subjectId).sort(),
+    ['bca-24-db', 'bca-24-py']
+  );
+  assert.ok(bca2024.schedule.every((item) => item.batch === '2024' && item.department === 'BCA'));
+
+  // Batch-only filter (empty selectedDepartments)
+  const all2024 = runGeneticAlgorithm(exams, subjects, halls, faculty, students, {
+    populationSize: 20,
+    generations: 25,
+    availableDates: ['2026-11-16', '2026-11-18', '2026-11-20'],
+    scope: 'SELECTED',
+    selectedDepartments: [],
+    selectedBatches: ['2024'],
+  });
+  assert.deepEqual(
+    all2024.schedule.map((item) => item.subjectId).sort(),
+    ['aids-24-ml', 'bca-24-db', 'bca-24-py']
+  );
+
+  // Empty cohort throws explicit error rather than falling back
+  assert.throws(
+    () =>
+      runGeneticAlgorithm(exams, subjects, halls, faculty, students, {
+        populationSize: 10,
+        generations: 10,
+        availableDates: ['2026-11-16'],
+        scope: 'SELECTED',
+        selectedDepartments: ['BCA (AI & DS)'],
+        selectedBatches: ['2025'],
+      }),
+    /no subjects match/i
+  );
+});
+
+test('runGeneticAlgorithm assigns 100% consistent session per (department, batch) across 5-subject cohort while keeping cohorts independent', () => {
+  const subjects = [
+    { id: 'bca24-1', code: 'TAM1', name: 'Tamil', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca24-2', code: 'ENG1', name: 'English', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca24-3', code: 'MAT1', name: 'Maths', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca24-4', code: 'SCI1', name: 'Science', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca24-5', code: 'SOC1', name: 'Social Science', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'bca25-1', code: 'JAV1', name: 'Java', department: 'BCA', batch: '2025', semester: 1, enrolledCount: 45 },
+    { id: 'bca25-2', code: 'DSA1', name: 'Data Structures', department: 'BCA', batch: '2025', semester: 1, enrolledCount: 45 },
+  ];
+  const exams = subjects.map((s, idx) => ({ id: `ex-c-${idx + 1}`, subjectId: s.id }));
+  const halls = [
+    { id: 'h-1', hallNumber: 'H-101', capacity: 60, available: true },
+    { id: 'h-2', hallNumber: 'H-102', capacity: 60, available: true },
+  ];
+  const faculty = [
+    { id: 'f-1', name: 'Prof. One', department: 'BCA', available: true, maxDuties: 6 },
+    { id: 'f-2', name: 'Prof. Two', department: 'BCA', available: true, maxDuties: 6 },
+  ];
+  const students = [
+    { id: 'stu-24', regNo: '24BCA01', department: 'BCA', batch: '2024', enrolledSubjectIds: ['bca24-1', 'bca24-2', 'bca24-3', 'bca24-4', 'bca24-5'] },
+    { id: 'stu-25', regNo: '25BCA01', department: 'BCA', batch: '2025', enrolledSubjectIds: ['bca25-1', 'bca25-2'] },
+  ];
+
+  const dates = ['2026-11-16', '2026-11-19', '2026-11-22', '2026-11-25', '2026-11-28', '2026-12-01', '2026-12-04'];
+  const result = runGeneticAlgorithm(exams, subjects, halls, faculty, students, {
+    populationSize: 30,
+    generations: 40,
+    availableDates: dates,
+  });
+
+  assert.equal(result.conflicts.sessionConsistencyViolations, 0);
+  assert.equal(result.conflicts.totalHardViolations, 0);
+  assert.equal(result.constraintReport.hardViolations.sessionConsistencyViolations, 0);
+
+  const bca24Sessions = new Set(result.schedule.filter((r) => r.batch === '2024').map((r) => r.session));
+  const bca25Sessions = new Set(result.schedule.filter((r) => r.batch === '2025').map((r) => r.session));
+  assert.equal(bca24Sessions.size, 1);
+  assert.equal(bca25Sessions.size, 1);
+});
+
+test('evaluateChromosome flags mixed FN/AN sessions within same department and batch as a hard constraint violation', () => {
+  const exams = [
+    { id: 'e1', subjectId: 's1' },
+    { id: 'e2', subjectId: 's2' },
+  ];
+  const subjects = [
+    { id: 's1', code: 'TAM', name: 'Tamil', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 's2', code: 'ENG', name: 'English', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+  ];
+  const halls = [{ id: 'h1', hallNumber: 'H1', capacity: 60, available: true }];
+  const faculty = [
+    { id: 'f1', name: 'F1', available: true, maxDuties: 4 },
+    { id: 'f2', name: 'F2', available: true, maxDuties: 4 },
+  ];
+
+  const examsMap = new Map(exams.map((e) => [e.id, e]));
+  const subjectsMap = new Map(subjects.map((s) => [s.id, s]));
+  const hallsMap = new Map(halls.map((h) => [h.id, h]));
+  const facultyMap = new Map(faculty.map((f) => [f.id, f]));
+  const enrollmentMap = new Map();
+
+  const mixed = [
+    { examId: 'e1', date: '2026-11-16', session: 'FN (09:30 - 12:30)', hallId: 'h1', invigilatorId: 'f1' },
+    { examId: 'e2', date: '2026-11-20', session: 'AN (14:00 - 17:00)', hallId: 'h1', invigilatorId: 'f2' },
+  ];
+  const consistent = [
+    { examId: 'e1', date: '2026-11-16', session: 'AN (14:00 - 17:00)', hallId: 'h1', invigilatorId: 'f1' },
+    { examId: 'e2', date: '2026-11-20', session: 'AN (14:00 - 17:00)', hallId: 'h1', invigilatorId: 'f2' },
+  ];
+
+  const mixedEval = evaluateChromosome(mixed, examsMap, subjectsMap, hallsMap, facultyMap, enrollmentMap);
+  const okEval = evaluateChromosome(consistent, examsMap, subjectsMap, hallsMap, facultyMap, enrollmentMap);
+
+  assert.equal(mixedEval.sessionConsistencyViolations, 1);
+  assert.equal(mixedEval.geneFlags[0].hasSessionConsistencyViolation, true);
+  assert.equal(mixedEval.geneFlags[1].hasSessionConsistencyViolation, true);
+  assert.equal(okEval.sessionConsistencyViolations, 0);
+  assert.ok(okEval.fitness > mixedEval.fitness);
+});
+
+
+

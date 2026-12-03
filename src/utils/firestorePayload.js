@@ -47,6 +47,7 @@ export function normalizeConflictsPayload(conflicts = {}) {
   const departmentSameDayViolations = clampInt(conflicts?.departmentSameDayViolations, 0, 10000, 0);
   const departmentGapViolations = clampInt(conflicts?.departmentGapViolations, 0, 10000, 0);
   const departmentIndependenceViolations = clampInt(conflicts?.departmentIndependenceViolations, 0, 10000, 0);
+  const sessionConsistencyViolations = clampInt(conflicts?.sessionConsistencyViolations, 0, 10000, 0);
   const computedHard =
     studentClashes +
     invigilatorConflicts +
@@ -54,11 +55,12 @@ export function normalizeConflictsPayload(conflicts = {}) {
     hallDoubleBookings +
     departmentSameDayViolations +
     departmentGapViolations +
-    departmentIndependenceViolations;
+    departmentIndependenceViolations +
+    sessionConsistencyViolations;
   const totalHardViolations = clampInt(
     conflicts?.totalHardViolations ?? computedHard,
     0,
-    70000,
+    80000,
     computedHard
   );
   const utilizationRate = clampNum(conflicts?.utilizationRate, 0, 1000, 0);
@@ -73,6 +75,7 @@ export function normalizeConflictsPayload(conflicts = {}) {
     departmentSameDayViolations,
     departmentGapViolations,
     departmentIndependenceViolations,
+    sessionConsistencyViolations,
     totalHardViolations,
     utilizationRate,
     workloadStdDev,
@@ -91,7 +94,8 @@ export function buildFlaggedItems(schedule = []) {
             item.hasHallDoubleBooking ||
             item.hasDepartmentDateViolation ||
             item.hasDepartmentGapViolation ||
-            item.hasDepartmentIndependenceViolation)
+            item.hasDepartmentIndependenceViolation ||
+            item.hasSessionConsistencyViolation)
       )
       .slice(0, 1000)
   );
@@ -140,6 +144,7 @@ export function buildScheduleMutationPlan({
   conflicts = {},
   gaResult = null,
   scope = 'ALL',
+  isConfirmed = undefined,
   uid,
   timestampToken,
   schedExists = false,
@@ -164,6 +169,10 @@ export function buildScheduleMutationPlan({
       updatedBy: uid,
       updatedAt: timestampToken,
     };
+
+    if (isConfirmed !== undefined) {
+      updateData.isConfirmed = Boolean(isConfirmed);
+    }
 
     if (gaResult) {
       if (gaResult.bestFitness !== undefined) {
@@ -240,6 +249,7 @@ export function buildScheduleMutationPlan({
         convergedAtGeneration: clampInt(gaResult?.convergedAtGeneration, 0, 10000, 0),
         executionTimeMs: clampNum(gaResult?.executionTimeMs, 0, 600000, 0),
         scope: resolvedScope,
+        isConfirmed: Boolean(isConfirmed),
         createdBy: uid,
         updatedBy: uid,
         createdAt: timestampToken,
@@ -357,6 +367,7 @@ export function buildOptimizationRunPayload({
       departmentSameDayViolations: cleanConflicts.departmentSameDayViolations,
       departmentGapViolations: cleanConflicts.departmentGapViolations,
       departmentIndependenceViolations: cleanConflicts.departmentIndependenceViolations,
+      sessionConsistencyViolations: cleanConflicts.sessionConsistencyViolations,
       total: cleanConflicts.totalHardViolations,
     },
     softMetrics: {

@@ -30,8 +30,37 @@ test('uniqueness validators reject case-insensitive duplicates and allow editing
   const faculty = [{ id: 'fac-1', employeeId: 'FAC-101' }];
   assert.equal(validateUniqueFacultyId(faculty, 'fac-101').valid, false);
 
-  const subjects = [{ id: 'sub-1', code: 'AIDS301' }];
+  const subjects = [{ id: 'sub-1', code: 'AIDS301', department: 'BCA (AI & DS)', batch: '2024' }];
   assert.equal(validateUniqueSubjectCode(subjects, 'aids301').valid, false);
+  assert.equal(
+    validateUniqueSubjectCode(subjects, 'aids301', {
+      department: 'BCA (AI & DS)',
+      batch: '2024',
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateUniqueSubjectCode(subjects, 'aids301', {
+      department: 'BCA (AI & DS)',
+      batch: '2025',
+    }).valid,
+    true
+  );
+  assert.equal(
+    validateUniqueSubjectCode(subjects, 'aids301', {
+      department: 'BCA',
+      batch: '2024',
+    }).valid,
+    true
+  );
+  assert.equal(
+    validateUniqueSubjectCode(subjects, 'aids301', {
+      department: 'BCA (AI & DS)',
+      batch: '2024',
+      excludeId: 'sub-1',
+    }).valid,
+    true
+  );
 
   const depts = [{ id: 'dept-1', name: 'B.Tech' }];
   assert.equal(validateUniqueName(depts, 'b.tech', 'Department').valid, false);

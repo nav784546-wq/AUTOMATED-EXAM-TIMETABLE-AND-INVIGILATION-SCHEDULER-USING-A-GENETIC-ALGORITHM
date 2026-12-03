@@ -1,6 +1,8 @@
 import express from 'express';
 import { spawn } from 'child_process';
 import { Worker } from 'node:worker_threads';
+import { X509Certificate, createVerify } from 'node:crypto';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -10,6 +12,132 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = 3000;
 const PYTHON_PORT = Number(process.env.BACKEND_PORT || 5000);
+const isProd = process.env.NODE_ENV === 'production';
+
+let firebaseProjectId = process.env.FIREBASE_PROJECT_ID || '';
+try {
+  const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    if (parsed?.projectId) {
+      firebaseProjectId = String(parsed.projectId);
+    }
+  }
+} catch {
+  // Ignore config read errors; verification will fail closed if projectId missing
+}
+
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let cachedCerts: { certs: Record<string, string>; expiresAt: number } = {
+  certs: {},
+  expiresAt: 0,
+};
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  if (Date.now() < cachedCerts.expiresAt && Object.keys(cachedCerts.certs).length > 0) {
+    return cachedCerts.certs;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public certificates (${res.status}).`);
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  const certs = (await res.json()) as Record<string, string>;
+  cachedCerts = {
+    certs,
+    expiresAt: Date.now() + maxAgeSec * 1000,
+  };
+  return certs;
+}
+
+function decodeBase64UrlJson(segment: string): Record<string, any> {
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
+}
+
+async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; email: string }> {
+  if (!firebaseProjectId) {
+    throw new Error('Firebase project configuration is unavailable.');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed bearer token.');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson(headerB64);
+  const payload = decodeBase64UrlJson(payloadB64);
+
+  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string' || !header.kid) {
+    throw new Error('Unsupported token algorithm or missing key ID.');
+  }
+
+  const certs = await getGooglePublicCerts();
+  const pem = certs[header.kid];
+  if (!pem) {
+    throw new Error('Unknown token signing key.');
+  }
+
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+
+  const cert = new X509Certificate(pem);
+  const sigNorm = sigB64.replace(/-/g, '+').replace(/_/g, '/');
+  const sigBuf = Buffer.from(sigNorm + '='.repeat((4 - (sigNorm.length % 4)) % 4), 'base64');
+  if (!verifier.verify(cert.publicKey, sigBuf)) {
+    throw new Error('Invalid token signature.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${firebaseProjectId}`;
+  if (payload?.aud !== firebaseProjectId || payload?.iss !== expectedIssuer) {
+    throw new Error('Invalid token audience or issuer.');
+  }
+  if (typeof payload?.sub !== 'string' || !payload.sub.trim()) {
+    throw new Error('Missing token subject.');
+  }
+  if (typeof payload?.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Expired authentication token.');
+  }
+  if (typeof payload?.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('Invalid token issue time.');
+  }
+
+  return {
+    uid: payload.sub.trim(),
+    email: typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '',
+  };
+}
+
+function isPublicApiRoute(method: string, pathWithoutQuery: string): boolean {
+  if (method === 'OPTIONS') return true;
+  if (method === 'GET' && pathWithoutQuery === '/api/health') return true;
+  if (
+    method === 'POST' &&
+    [
+      '/api/auth/forgot-password/request',
+      '/api/auth/forgot-password/rollback',
+      '/api/auth/forgot-password/validate-token',
+      '/api/auth/forgot-password/consume-token',
+      '/api/auth/audit/password-reset',
+    ].includes(pathWithoutQuery)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const SPOOFABLE_ADMIN_HEADERS = new Set([
+  'x-admin-email',
+  'x-admin-uid',
+  'x-verified-admin-email',
+  'x-verified-admin-uid',
+  'x-verified-mode',
+]);
 
 const HOP_BY_HOP_REQ_HEADERS = new Set([
   'host',
@@ -108,6 +236,51 @@ function runGaInWorkerThread(workerData: Record<string, unknown>, timeoutMs = 30
     });
   });
 }
+
+// Enforce authentication & strip spoofable identity headers across protected /api/* routes
+app.use('/api', async (req, res, next) => {
+  for (const hdr of SPOOFABLE_ADMIN_HEADERS) {
+    delete req.headers[hdr];
+  }
+
+  const cleanPath = (req.originalUrl || req.url || '').split('?')[0];
+  if (isPublicApiRoute(req.method, cleanPath)) {
+    next();
+    return;
+  }
+
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (!token) {
+      res.status(401).json({ error: 'Authentication token is empty.' });
+      return;
+    }
+    try {
+      const verified = await verifyFirebaseIdToken(token);
+      req.headers['x-verified-admin-uid'] = verified.uid;
+      req.headers['x-admin-uid'] = verified.uid;
+      if (verified.email) {
+        req.headers['x-verified-admin-email'] = verified.email;
+        req.headers['x-admin-email'] = verified.email;
+      }
+      req.headers['x-verified-mode'] = 'firebase';
+      next();
+      return;
+    } catch (err: any) {
+      res.status(401).json({ error: err?.message || 'Unauthorized: Invalid authentication token.' });
+      return;
+    }
+  }
+
+  if (!isProd && req.headers['x-preview-autostart'] === '1') {
+    req.headers['x-verified-mode'] = 'preview-autostart';
+    next();
+    return;
+  }
+
+  res.status(401).json({ error: 'Authentication required to access this API endpoint.' });
+});
 
 // Dedicated Node Worker Thread logic service for GA constraints & optimization
 app.post('/api/ga/optimize', express.json({ limit: '5mb' }), async (req, res) => {
@@ -224,12 +397,11 @@ app.use('/api', async (req, res) => {
     res.send(Buffer.from(buffer));
   } catch (err) {
     console.error(`[Proxy] Failed to route ${req.method} ${req.originalUrl}:`, err);
-    res.status(503).json({ error: 'Backend server starting up or unavailable', detail: String(err) });
+    res.status(503).json({ error: 'Backend server starting up or unavailable' });
   }
 });
 
 // Dev server: mount Vite middlewares
-const isProd = process.env.NODE_ENV === 'production';
 if (!isProd) {
   const { createServer } = await import('vite');
   const vite = await createServer({

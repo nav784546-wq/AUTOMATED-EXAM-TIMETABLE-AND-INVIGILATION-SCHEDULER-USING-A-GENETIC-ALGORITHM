@@ -9,7 +9,6 @@ import {
   Printer,
   Download,
   Building2,
-  BookOpen,
   LayoutGrid,
   ShieldCheck,
   ChevronDown,
@@ -17,7 +16,6 @@ import {
 } from 'lucide-react';
 import { downloadTimetableCSV } from '../utils/exportReport.js';
 import { exportDepartmentTimetableToExcel } from '../utils/excelTimetableExport.js';
-import { SingleDaySubjectSelector } from './SingleDaySubjectSelector.jsx';
 import { PrintableTimetableView } from './PrintableTimetableView.jsx';
 import { PaginationBar } from './PaginationBar.jsx';
 import {
@@ -30,8 +28,13 @@ import {
   getSessionColumnTintClasses,
   getSessionHeaderClasses,
 } from '../utils/sessionStyles.js';
+import { EXAM_SESSIONS, hasExamConflict } from '../utils/scheduleHelpers.js';
+import {
+  filterScheduleByDepartmentAndBatch,
+  resolveItemBatch,
+} from '../utils/batchSubjectSync.js';
 
-const SESSIONS = ['FN (09:30 - 12:30)', 'AN (14:00 - 17:00)'];
+const SESSIONS = EXAM_SESSIONS;
 
 function shortSess(session = '') {
   const s = String(session || '').trim().toUpperCase();
@@ -53,20 +56,26 @@ export const ExamSchedulerView = ({
   timetableConfirmed = false,
   onConfirmFinalizeTimetable,
   onUpdateScheduledExam,
-  singleDaySelections = {},
-  onChangeSingleDaySelections,
-  singleDayDate = '2026-11-16',
-  onChangeSingleDayDate,
-  singleDaySession = 'BOTH',
-  onChangeSingleDaySession,
-  onFinalizeSingleDaySchedule,
+  activeDepartmentFilter,
+  activeBatchFilter,
 }) => {
-  const [filterDept, setFilterDept] = useState('ALL');
-  const [filterBatch, setFilterBatch] = useState('ALL');
-  const [filterSection, setFilterSection] = useState('ALL');
+  const [filterDept, setFilterDept] = useState(activeDepartmentFilter || 'ALL');
+  const [filterBatch, setFilterBatch] = useState(activeBatchFilter || 'ALL');
   const [filterSubject, setFilterSubject] = useState('ALL');
   const [filterDate, setFilterDate] = useState('ALL');
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'department' | 'single-day' | 'print'
+  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'department' | 'print'
+
+  useEffect(() => {
+    if (activeDepartmentFilter !== undefined) {
+      setFilterDept(activeDepartmentFilter || 'ALL');
+    }
+  }, [activeDepartmentFilter]);
+
+  useEffect(() => {
+    if (activeBatchFilter !== undefined) {
+      setFilterBatch(activeBatchFilter || 'ALL');
+    }
+  }, [activeBatchFilter]);
 
   const [editingExamId, setEditingExamId] = useState(null);
   const [editValues, setEditValues] = useState({
@@ -160,24 +169,44 @@ export const ExamSchedulerView = ({
     return map;
   }, [resolvedValidation]);
 
-  // Extract unique subjects, sections, dates available in the current schedule
-  const availableSubjects = useMemo(() => {
+  const cohortSessionsByDept = useMemo(() => {
     const map = new Map();
-    schedule.forEach((item) => {
+    const list = resolvedValidation?.batchSessionConsistency?.cohortSessions || [];
+    for (const cs of list) {
+      if (filterBatch !== 'ALL' && cs.batch && cs.batch.toLowerCase() !== filterBatch.toLowerCase()) {
+        continue;
+      }
+      const deptName = cs.department || 'General';
+      if (!map.has(deptName)) map.set(deptName, []);
+      map.get(deptName).push(cs);
+    }
+    return map;
+  }, [resolvedValidation, filterBatch]);
+
+  // Extract unique subjects and dates available for the active department/batch filter
+  const availableSubjects = useMemo(() => {
+    const scoped = filterScheduleByDepartmentAndBatch({
+      schedule,
+      subjects,
+      department: filterDept,
+      batch: filterBatch,
+    });
+    const map = new Map();
+    scoped.forEach((item) => {
       if (item.subjectCode && !map.has(item.subjectCode)) {
-        map.set(item.subjectCode, `${item.subjectCode} - ${item.subjectName}`);
+        const b = resolveItemBatch(item);
+        const batchSuffix = b ? ` (Batch ${b})` : '';
+        map.set(item.subjectCode, `${item.subjectCode} - ${item.subjectName}${batchSuffix}`);
       }
     });
     return Array.from(map.entries());
-  }, [schedule]);
+  }, [schedule, subjects, filterDept, filterBatch]);
 
-  const availableSections = useMemo(() => {
-    const set = new Set();
-    schedule.forEach((item) => {
-      if (item.section) set.add(item.section);
-    });
-    return Array.from(set).sort();
-  }, [schedule]);
+  useEffect(() => {
+    if (filterSubject !== 'ALL' && !availableSubjects.some(([code]) => code === filterSubject)) {
+      setFilterSubject('ALL');
+    }
+  }, [filterSubject, availableSubjects]);
 
   const availableDates = useMemo(() => {
     const set = new Set(dates);
@@ -188,15 +217,18 @@ export const ExamSchedulerView = ({
   }, [dates, schedule]);
 
   const filteredSchedule = useMemo(() => {
-    return schedule.filter((item) => {
-      if (filterDept !== 'ALL' && item.department !== filterDept) return false;
-      if (filterBatch !== 'ALL' && item.batch && item.batch !== filterBatch) return false;
-      if (filterSection !== 'ALL' && item.section !== filterSection) return false;
+    const cohortScoped = filterScheduleByDepartmentAndBatch({
+      schedule,
+      subjects,
+      department: filterDept,
+      batch: filterBatch,
+    });
+    return cohortScoped.filter((item) => {
       if (filterSubject !== 'ALL' && item.subjectCode !== filterSubject) return false;
       if (filterDate !== 'ALL' && item.date !== filterDate) return false;
       return true;
     });
-  }, [schedule, filterDept, filterBatch, filterSection, filterSubject, filterDate]);
+  }, [schedule, subjects, filterDept, filterBatch, filterSubject, filterDate]);
 
   const [gridDatePage, setGridDatePage] = useState(1);
   const [gridDatesPerPage, setGridDatesPerPage] = useState(10);
@@ -227,7 +259,7 @@ export const ExamSchedulerView = ({
 
   useEffect(() => {
     setGridDatePage(1);
-  }, [filterDept, filterBatch, filterSection, filterSubject, filterDate]);
+  }, [filterDept, filterBatch, filterSubject, filterDate]);
 
   const paginatedGridDates = useMemo(() => {
     const start = (gridDatePage - 1) * gridDatesPerPage;
@@ -493,21 +525,6 @@ export const ExamSchedulerView = ({
               ))}
             </select>
 
-            {/* Section */}
-            <select
-              value={filterSection}
-              onChange={(e) => setFilterSection(e.target.value)}
-              aria-label="Filter exam grid by section"
-              className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-800"
-            >
-              <option value="ALL">All Sections</option>
-              {availableSections.map((sec) => (
-                <option key={sec} value={sec}>
-                  {sec}
-                </option>
-              ))}
-            </select>
-
             {/* Date */}
             <select
               value={filterDate}
@@ -551,18 +568,6 @@ export const ExamSchedulerView = ({
               >
                 <Building2 className="w-3.5 h-3.5" />
                 Department-Wise
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('single-day')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
-                  viewMode === 'single-day'
-                    ? 'bg-white text-blue-700 shadow-sm font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                Single-Day Selection
               </button>
               <button
                 type="button"
@@ -756,13 +761,12 @@ export const ExamSchedulerView = ({
               </span>
             )}
           </div>
-          {(filterDept !== 'ALL' || filterBatch !== 'ALL' || filterSection !== 'ALL' || filterSubject !== 'ALL' || filterDate !== 'ALL') && (
+          {(filterDept !== 'ALL' || filterBatch !== 'ALL' || filterSubject !== 'ALL' || filterDate !== 'ALL') && (
             <button
               type="button"
               onClick={() => {
                 setFilterDept('ALL');
                 setFilterBatch('ALL');
-                setFilterSection('ALL');
                 setFilterSubject('ALL');
                 setFilterDate('ALL');
               }}
@@ -791,21 +795,6 @@ export const ExamSchedulerView = ({
         )}
       </div>
 
-      {/* SINGLE-DAY DEPARTMENT SUBJECT SELECTION VIEW */}
-      {viewMode === 'single-day' && (
-        <SingleDaySubjectSelector
-          departments={departments}
-          subjects={subjects}
-          selections={singleDaySelections}
-          onChangeSelections={onChangeSingleDaySelections}
-          singleDayDate={singleDayDate}
-          onChangeSingleDayDate={onChangeSingleDayDate}
-          singleDaySession={singleDaySession}
-          onChangeSingleDaySession={onChangeSingleDaySession}
-          onFinalizeSchedule={onFinalizeSingleDaySchedule}
-        />
-      )}
-
       {/* PRINT-FRIENDLY VIEW */}
       {viewMode === 'print' && (
         <PrintableTimetableView
@@ -817,7 +806,6 @@ export const ExamSchedulerView = ({
           onClearFilters={() => {
             setFilterDept('ALL');
             setFilterBatch('ALL');
-            setFilterSection('ALL');
             setFilterSubject('ALL');
             setFilterDate('ALL');
           }}
@@ -832,8 +820,10 @@ export const ExamSchedulerView = ({
               (item) =>
                 item.hasDepartmentDateViolation ||
                 item.hasDepartmentGapViolation ||
-                item.hasDepartmentIndependenceViolation
+                item.hasDepartmentIndependenceViolation ||
+                item.hasSessionConsistencyViolation
             );
+            const deptCohortBadges = cohortSessionsByDept.get(dept) || [];
             return (
               <div
                 key={dept}
@@ -846,14 +836,38 @@ export const ExamSchedulerView = ({
                     <Building2 className="w-4 h-4 text-blue-700" />
                     <h3 className="text-sm font-bold text-slate-900">{dept}</h3>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {deptCohortBadges.map((cs) => {
+                      const batchLabel = cs.batch ? `Batch ${cs.batch}` : 'Batch Unassigned';
+                      const badgeText = cs.isConsistent
+                        ? `${batchLabel} · ${cs.consistentSession || 'FN'}`
+                        : `${batchLabel} · Mixed`;
+                      return (
+                        <span
+                          key={cs.cohortKey}
+                          data-testid={`dept-batch-session-badge-${dept}-${cs.batchLabel}`}
+                          className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded border ${
+                            cs.isConsistent
+                              ? 'bg-white border-slate-200 text-slate-700'
+                              : 'bg-red-50 border-red-200 text-red-700'
+                          }`}
+                        >
+                          {cs.isConsistent ? (
+                            <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                          ) : (
+                            <AlertTriangle className="w-3 h-3 text-red-700" />
+                          )}
+                          {badgeText}
+                        </span>
+                      );
+                    })}
                     {deptHasViolation ? (
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 px-2.5 py-0.5 rounded">
-                        <AlertTriangle className="w-3.5 h-3.5" /> Date/Gap Violation
+                        <AlertTriangle className="w-3.5 h-3.5" /> Policy Violation
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Gap Compliant
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Gap &amp; Session Compliant
                       </span>
                     )}
                     <span className="text-xs font-mono font-medium text-slate-600 bg-white px-2.5 py-0.5 rounded border border-slate-200">
@@ -887,11 +901,11 @@ export const ExamSchedulerView = ({
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-500 font-medium">
+                      <tr className="border-b border-slate-200 bg-slate-50/50 text-slate-600 font-medium">
                         <th className="py-2.5 px-4">Date &amp; Session</th>
                         <th className="py-2.5 px-4">Gap from Previous Exam</th>
                         <th className="py-2.5 px-4">Course / Subject</th>
-                        <th className="py-2.5 px-4">Year / Batch · Sec</th>
+                        <th className="py-2.5 px-4">Year / Batch</th>
                         <th className="py-2.5 px-4 text-right">Students</th>
                         <th className="py-2.5 px-4">Exam Hall</th>
                         <th className="py-2.5 px-4">Assigned Invigilator</th>
@@ -913,18 +927,7 @@ export const ExamSchedulerView = ({
                           }
                         }
 
-                        const hasDeptPolicyConflict = Boolean(
-                          item.hasDepartmentDateViolation ||
-                            item.hasDepartmentGapViolation ||
-                            item.hasDepartmentIndependenceViolation
-                        );
-                        const hasConflict = Boolean(
-                          item.hasStudentClash ||
-                            item.hasInvigilatorConflict ||
-                            item.hasCapacityIssue ||
-                            item.hasHallDoubleBooking ||
-                            hasDeptPolicyConflict
-                        );
+                        const hasConflict = hasExamConflict(item);
 
                         return (
                           <React.Fragment key={item.examId}>
@@ -937,6 +940,7 @@ export const ExamSchedulerView = ({
                                   <div className="space-y-1.5 w-36">
                                     <input
                                       type="date"
+                                      aria-label={`Exam date for ${item.subjectCode}`}
                                       data-testid={`dept-edit-date-${item.subjectCode}`}
                                       value={editValues.date}
                                       onChange={(e) =>
@@ -945,6 +949,7 @@ export const ExamSchedulerView = ({
                                       className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                                     />
                                     <select
+                                      aria-label={`Exam session for ${item.subjectCode}`}
                                       data-testid={`dept-edit-session-${item.subjectCode}`}
                                       value={editValues.session}
                                       onChange={(e) =>
@@ -958,6 +963,12 @@ export const ExamSchedulerView = ({
                                         </option>
                                       ))}
                                     </select>
+                                    {editValues.session !== item.session && (
+                                      <div className="text-[10px] font-sans text-blue-700 whitespace-normal leading-tight">
+                                        Syncs all subjects in {item.department}
+                                        {item.batch ? ` · ${item.batch}` : ''}.
+                                      </div>
+                                    )}
                                   </div>
                                 ) : (
                                   <>
@@ -976,7 +987,7 @@ export const ExamSchedulerView = ({
                               </td>
                               <td className="py-3 px-4 whitespace-nowrap">
                                 {idx === 0 || completeGapDays === null ? (
-                                  <span className="font-mono text-slate-500">First Exam</span>
+                                  <span className="font-mono text-slate-600">First Exam</span>
                                 ) : item.hasDepartmentDateViolation ? (
                                   <span className="inline-flex items-center gap-1 font-medium text-red-700">
                                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
@@ -996,13 +1007,12 @@ export const ExamSchedulerView = ({
                               </td>
                               <td className="py-3 px-4">
                                 <div className="font-semibold text-slate-900">{item.subjectName}</div>
-                                <div className="font-mono text-[11px] text-slate-500">
+                                <div className="font-mono text-[11px] text-slate-600">
                                   {item.subjectCode}
                                 </div>
                               </td>
                               <td className="py-3 px-4 text-slate-700 whitespace-nowrap">
                                 {item.batch ? `Batch ${item.batch}` : '—'}
-                                {item.section ? ` · ${item.section}` : ''}
                               </td>
                               <td className="py-3 px-4 text-right font-mono font-medium text-slate-900">
                                 {item.enrolledCount}
@@ -1010,6 +1020,7 @@ export const ExamSchedulerView = ({
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {isEditing ? (
                                   <select
+                                    aria-label={`Exam hall for ${item.subjectCode}`}
                                     value={editValues.hallId}
                                     onChange={(e) =>
                                       setEditValues({ ...editValues, hallId: e.target.value })
@@ -1025,7 +1036,7 @@ export const ExamSchedulerView = ({
                                 ) : (
                                   <div>
                                     <span className="font-medium text-slate-900">{item.hallNumber}</span>
-                                    <span className="text-[11px] text-slate-500">
+                                    <span className="text-[11px] text-slate-600">
                                       {' '}
                                       (Cap: {item.hallCapacity})
                                     </span>
@@ -1035,6 +1046,7 @@ export const ExamSchedulerView = ({
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {isEditing ? (
                                   <select
+                                    aria-label={`Invigilator for ${item.subjectCode}`}
                                     value={editValues.invigilatorId}
                                     onChange={(e) =>
                                       setEditValues({
@@ -1055,7 +1067,7 @@ export const ExamSchedulerView = ({
                                     <span className="font-medium text-slate-900">
                                       {item.invigilatorName}
                                     </span>
-                                    <span className="text-[11px] text-slate-500">
+                                    <span className="text-[11px] text-slate-600">
                                       {' '}
                                       · {item.invigilatorDept}
                                     </span>
@@ -1066,7 +1078,9 @@ export const ExamSchedulerView = ({
                                 {hasConflict ? (
                                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
                                     <AlertTriangle className="w-3.5 h-3.5" />{' '}
-                                    {item.hasDepartmentDateViolation
+                                    {item.hasSessionConsistencyViolation
+                                      ? 'Mixed Session'
+                                      : item.hasDepartmentDateViolation
                                       ? 'Same-Day Violation'
                                       : item.hasDepartmentGapViolation
                                       ? 'Gap Violation'
@@ -1087,6 +1101,7 @@ export const ExamSchedulerView = ({
                                       onClick={() => saveEdit(item.examId)}
                                       className="p-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 cursor-pointer"
                                       title="Save changes"
+                                      aria-label={`Save changes for ${item.subjectCode}`}
                                     >
                                       <Check className="w-4 h-4" />
                                     </button>
@@ -1095,6 +1110,7 @@ export const ExamSchedulerView = ({
                                       onClick={cancelEdit}
                                       className="p-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 cursor-pointer"
                                       title="Cancel"
+                                      aria-label={`Cancel editing ${item.subjectCode}`}
                                     >
                                       <X className="w-4 h-4" />
                                     </button>
@@ -1104,6 +1120,7 @@ export const ExamSchedulerView = ({
                                     type="button"
                                     data-testid={`dept-edit-btn-${item.subjectCode}`}
                                     onClick={() => startEdit(item)}
+                                    aria-label={`Edit ${item.subjectCode}`}
                                     className="inline-flex items-center gap-1 px-2 py-1 text-xs text-blue-700 hover:bg-blue-50 rounded cursor-pointer font-medium"
                                   >
                                     <Pencil className="w-3 h-3" /> Edit
@@ -1126,7 +1143,81 @@ export const ExamSchedulerView = ({
       {/* VISUAL DATE GRID VIEW */}
       {viewMode === 'grid' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm no-print">
-          <div className="overflow-x-auto">
+          {/* Mobile / Tablet Stacked Card Layout */}
+          <div className="lg:hidden divide-y divide-slate-200" data-testid="mobile-date-grid">
+            {paginatedGridDates.map((date) => (
+              <div key={date} className="p-4 space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="font-mono text-xs font-bold text-slate-900">
+                    {formatDisplayDate(date)} ({date})
+                  </span>
+                </div>
+                {SESSIONS.map((session) => {
+                  const slotExams = filteredSchedule.filter(
+                    (item) => item.date === date && item.session === session
+                  );
+                  return (
+                    <div key={session} className="space-y-2">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded border font-mono text-[11px] font-semibold ${getSessionBadgeClasses(
+                          session
+                        )}`}
+                      >
+                        {session}
+                      </span>
+                      {slotExams.length === 0 ? (
+                        <div className="py-2.5 px-3 border border-dashed border-slate-200 rounded-lg text-xs text-slate-600 text-center">
+                          No examination scheduled
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {slotExams.map((item) => {
+                            const hasConflict = hasExamConflict(item);
+                            return (
+                              <div
+                                key={item.examId}
+                                className={`p-3 rounded-lg border text-xs ${
+                                  hasConflict
+                                    ? 'bg-red-50/60 border-red-200'
+                                    : 'bg-slate-50/80 border-slate-200'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <div className="font-semibold text-slate-900">{item.subjectName}</div>
+                                    <div className="font-mono text-[11px] text-slate-600">
+                                      {item.subjectCode} · {item.department}
+                                    </div>
+                                  </div>
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-medium bg-slate-200/80 text-slate-800 shrink-0">
+                                    {item.enrolledCount} stus
+                                  </span>
+                                </div>
+                                <div className="mt-2 pt-1.5 border-t border-slate-200/70 grid grid-cols-2 gap-1 text-[11px] text-slate-700">
+                                  <div>
+                                    <span className="text-slate-600">Hall: </span>
+                                    <span className="font-semibold text-slate-900">
+                                      {item.hallNumber} ({item.hallCapacity})
+                                    </span>
+                                  </div>
+                                  <div className="truncate">
+                                    <span className="text-slate-600">Inv: </span>
+                                    <span className="font-medium text-slate-900">{item.invigilatorName}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
@@ -1161,21 +1252,14 @@ export const ExamSchedulerView = ({
                           className={`py-3 px-4 min-w-[300px] ${getSessionColumnTintClasses(session)}`}
                         >
                           {slotExams.length === 0 ? (
-                            <div className="py-4 px-3 border border-dashed border-slate-200 rounded-lg text-xs text-slate-400 text-center">
+                            <div className="py-4 px-3 border border-dashed border-slate-200 rounded-lg text-xs text-slate-600 text-center">
                               No examination scheduled
                             </div>
                           ) : (
                             <div className="space-y-2">
                               {slotExams.map((item) => {
                                 const isEditing = editingExamId === item.examId;
-                                const hasConflict =
-                                  item.hasStudentClash ||
-                                  item.hasInvigilatorConflict ||
-                                  item.hasCapacityIssue ||
-                                  item.hasHallDoubleBooking ||
-                                  item.hasDepartmentDateViolation ||
-                                  item.hasDepartmentGapViolation ||
-                                  item.hasDepartmentIndependenceViolation;
+                                const hasConflict = hasExamConflict(item);
 
                                 return (
                                   <div
@@ -1191,7 +1275,7 @@ export const ExamSchedulerView = ({
                                         <span className="font-semibold text-slate-900 text-xs">
                                           {item.subjectName}
                                         </span>
-                                        <div className="font-mono text-[11px] text-slate-500">
+                                        <div className="font-mono text-[11px] text-slate-600">
                                           {item.subjectCode} · {item.department}
                                         </div>
                                       </div>
@@ -1203,7 +1287,8 @@ export const ExamSchedulerView = ({
                                           <button
                                             type="button"
                                             onClick={() => startEdit(item)}
-                                            className="p-1 rounded text-slate-500 hover:text-blue-700 hover:bg-slate-200 cursor-pointer no-print"
+                                            aria-label={`Edit ${item.subjectCode}`}
+                                            className="p-1 rounded text-slate-600 hover:text-blue-700 hover:bg-slate-200 cursor-pointer no-print"
                                             title="Edit date/session/hall/invigilator"
                                           >
                                             <Pencil className="w-3 h-3" />
@@ -1216,11 +1301,16 @@ export const ExamSchedulerView = ({
                                     {isEditing ? (
                                       <div className="mt-2 pt-2 border-t border-slate-200 space-y-2">
                                         <div>
-                                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                          <label
+                                            htmlFor={`grid-date-${item.examId}`}
+                                            className="block text-[10px] font-semibold text-slate-600 mb-0.5"
+                                          >
                                             Date:
                                           </label>
                                           <input
+                                            id={`grid-date-${item.examId}`}
                                             type="date"
+                                            aria-label={`Edit date for ${item.subjectCode}`}
                                             value={editValues.date}
                                             onChange={(e) =>
                                               setEditValues({ ...editValues, date: e.target.value })
@@ -1229,10 +1319,15 @@ export const ExamSchedulerView = ({
                                           />
                                         </div>
                                         <div>
-                                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                          <label
+                                            htmlFor={`grid-session-${item.examId}`}
+                                            className="block text-[10px] font-semibold text-slate-600 mb-0.5"
+                                          >
                                             Session:
                                           </label>
                                           <select
+                                            id={`grid-session-${item.examId}`}
+                                            aria-label={`Edit session for ${item.subjectCode}`}
                                             value={editValues.session}
                                             onChange={(e) =>
                                               setEditValues({ ...editValues, session: e.target.value })
@@ -1245,12 +1340,23 @@ export const ExamSchedulerView = ({
                                               </option>
                                             ))}
                                           </select>
+                                          {editValues.session !== item.session && (
+                                            <p className="mt-1 text-[10px] text-blue-700 leading-tight">
+                                              Saving syncs all subjects in {item.department}
+                                              {item.batch ? ` (Batch ${item.batch})` : ''}.
+                                            </p>
+                                          )}
                                         </div>
                                         <div>
-                                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                          <label
+                                            htmlFor={`grid-hall-${item.examId}`}
+                                            className="block text-[10px] font-semibold text-slate-600 mb-0.5"
+                                          >
                                             Hall:
                                           </label>
                                           <select
+                                            id={`grid-hall-${item.examId}`}
+                                            aria-label={`Edit hall for ${item.subjectCode}`}
                                             value={editValues.hallId}
                                             onChange={(e) =>
                                               setEditValues({ ...editValues, hallId: e.target.value })
@@ -1265,10 +1371,15 @@ export const ExamSchedulerView = ({
                                           </select>
                                         </div>
                                         <div>
-                                          <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                                          <label
+                                            htmlFor={`grid-inv-${item.examId}`}
+                                            className="block text-[10px] font-semibold text-slate-600 mb-0.5"
+                                          >
                                             Invigilator:
                                           </label>
                                           <select
+                                            id={`grid-inv-${item.examId}`}
+                                            aria-label={`Edit invigilator for ${item.subjectCode}`}
                                             value={editValues.invigilatorId}
                                             onChange={(e) =>
                                               setEditValues({
@@ -1323,17 +1434,17 @@ export const ExamSchedulerView = ({
                                     ) : (
                                       <div className="grid grid-cols-2 gap-1 text-[11px] text-slate-600 pt-1 border-t border-slate-100">
                                         <div>
-                                          <span className="text-slate-400">Hall: </span>
+                                          <span className="text-slate-600">Hall: </span>
                                           <span className="font-semibold text-slate-800">
                                             {item.hallNumber}
                                           </span>
-                                          <span className="text-[10px] text-slate-400">
+                                          <span className="text-[10px] text-slate-600">
                                             {' '}
                                             ({item.hallCapacity})
                                           </span>
                                         </div>
                                         <div className="truncate">
-                                          <span className="text-slate-400">Inv: </span>
+                                          <span className="text-slate-600">Inv: </span>
                                           <span
                                             className="font-medium text-slate-800"
                                             title={item.invigilatorName}
@@ -1343,14 +1454,8 @@ export const ExamSchedulerView = ({
                                         </div>
                                         {item.batch && (
                                           <div>
-                                            <span className="text-slate-400">Batch: </span>
+                                            <span className="text-slate-600">Batch: </span>
                                             <span className="text-slate-700">{item.batch}</span>
-                                          </div>
-                                        )}
-                                        {item.section && (
-                                          <div>
-                                            <span className="text-slate-400">Sec: </span>
-                                            <span className="text-slate-700">{item.section}</span>
                                           </div>
                                         )}
                                       </div>
@@ -1363,6 +1468,9 @@ export const ExamSchedulerView = ({
                                         {item.hasInvigilatorConflict && <span>• Invigilator double-booking</span>}
                                         {item.hasCapacityIssue && <span>• Hall capacity exceeded</span>}
                                         {item.hasHallDoubleBooking && <span>• Hall double-booked</span>}
+                                        {item.hasSessionConsistencyViolation && (
+                                          <span>• Mixed FN/AN session within batch</span>
+                                        )}
                                         {item.hasDepartmentDateViolation && (
                                           <span>• Multiple exams in same department on this date</span>
                                         )}

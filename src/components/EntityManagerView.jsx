@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, ArrowRightLeft, Pencil, Search } from 'lucide-react';
+import { Plus, Trash2, ArrowRightLeft, Pencil, Search, Check, X } from 'lucide-react';
 import { PaginationBar } from './PaginationBar.jsx';
+import {
+  getSubjectsForDepartmentAndBatch,
+  resolveStudentEnrolledSubjectIds,
+} from '../utils/batchSubjectSync.js';
 
 export const EntityManagerView = ({
   departments,
@@ -17,6 +21,7 @@ export const EntityManagerView = ({
   onEditBatch,
   onDeleteBatch,
   onAddSubject,
+  onUpdateSubject,
   onDeleteSubject,
   onAddHall,
   onToggleHall,
@@ -27,6 +32,8 @@ export const EntityManagerView = ({
   onAddStudent,
   onUpdateStudent,
   onDeleteStudent,
+  activeDepartmentFilter,
+  activeBatchFilter,
 }) => {
   const [activeTab, setActiveTab] = useState('students');
 
@@ -51,21 +58,47 @@ export const EntityManagerView = ({
   const [editRegNo, setEditRegNo] = useState('');
   const [editStudentName, setEditStudentName] = useState('');
   const [editDept, setEditDept] = useState('');
-  const [editSection, setEditSection] = useState('');
   const [editBatch, setEditBatch] = useState('');
 
   // Form states
   const [subCode, setSubCode] = useState('');
   const [subName, setSubName] = useState('');
   const [subDept, setSubDept] = useState(departments[0] || 'BCA (AI & DS)');
+  const [subBatch, setSubBatch] = useState(batches[0] || '2024');
   const [subDeptSearch, setSubDeptSearch] = useState('');
   const [subCount, setSubCount] = useState(50);
+  const [editingSubId, setEditingSubId] = useState(null);
+  const [editSubValues, setEditSubValues] = useState({
+    code: '',
+    name: '',
+    department: '',
+    batch: '',
+    enrolledCount: 50,
+  });
 
   const filteredSubDepts = useMemo(() => {
     const q = subDeptSearch.trim().toLowerCase();
     if (!q) return departments;
     return departments.filter((d) => d.toLowerCase().includes(q));
   }, [departments, subDeptSearch]);
+
+  const availableSubjectBatches = useMemo(() => {
+    const set = new Set(batches.length > 0 ? batches : ['2024', '2025', '2026']);
+    subjects.forEach((s) => {
+      if (s?.batch) set.add(String(s.batch).trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [batches, subjects]);
+
+  const cohortSubjects = useMemo(
+    () => getSubjectsForDepartmentAndBatch(subjects, subDept, subBatch),
+    [subjects, subDept, subBatch]
+  );
+
+  const subjectById = useMemo(
+    () => new Map((subjects || []).map((s) => [s.id, s])),
+    [subjects]
+  );
 
   const [hallNumber, setHallNumber] = useState('');
   const [hallBuilding, setHallBuilding] = useState('Main Academic Block');
@@ -97,6 +130,40 @@ export const EntityManagerView = ({
     }
   }, [batches, stuBatch]);
 
+  React.useEffect(() => {
+    if (activeDepartmentFilter !== undefined) {
+      setFilterDept(activeDepartmentFilter || 'ALL');
+      if (
+        activeDepartmentFilter &&
+        activeDepartmentFilter !== 'ALL' &&
+        (departments.length === 0 || departments.includes(activeDepartmentFilter))
+      ) {
+        setSubDept(activeDepartmentFilter);
+        setStuDept(activeDepartmentFilter);
+      }
+    }
+  }, [activeDepartmentFilter, departments]);
+
+  React.useEffect(() => {
+    if (activeBatchFilter !== undefined) {
+      setFilterBatch(activeBatchFilter || 'ALL');
+      if (
+        activeBatchFilter &&
+        activeBatchFilter !== 'ALL' &&
+        (availableSubjectBatches.length === 0 || availableSubjectBatches.includes(activeBatchFilter))
+      ) {
+        setSubBatch(activeBatchFilter);
+        setStuBatch(activeBatchFilter);
+      }
+    }
+  }, [activeBatchFilter, availableSubjectBatches]);
+
+  React.useEffect(() => {
+    if (availableSubjectBatches.length > 0 && !availableSubjectBatches.includes(subBatch)) {
+      setSubBatch(availableSubjectBatches[0]);
+    }
+  }, [availableSubjectBatches, subBatch]);
+
   const filteredStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     return students.filter((s) => {
@@ -106,8 +173,7 @@ export const EntityManagerView = ({
       return (
         String(s.regNo || '').toLowerCase().includes(q) ||
         String(s.name || '').toLowerCase().includes(q) ||
-        String(s.department || '').toLowerCase().includes(q) ||
-        String(s.section || '').toLowerCase().includes(q)
+        String(s.department || '').toLowerCase().includes(q)
       );
     });
   }, [students, filterDept, filterBatch, studentSearch]);
@@ -123,11 +189,12 @@ export const EntityManagerView = ({
 
   const handleAddSubject = async (e) => {
     e.preventDefault();
-    if (!subCode.trim() || !subName.trim()) return;
+    if (!subCode.trim() || !subName.trim() || !subDept || !subBatch) return;
     const ok = await onAddSubject({
       code: subCode.trim().toUpperCase(),
       name: subName.trim(),
       department: subDept,
+      batch: subBatch,
       semester: 3,
       enrolledCount: Number(subCount) || 40,
     });
@@ -178,7 +245,6 @@ export const EntityManagerView = ({
       section: (sectionsByDept[stuDept] || ['Section A'])[0] || 'Section A',
       batch: stuBatch,
       semester: 1,
-      enrolledSubjectIds: subjects.slice(0, 1).map((s) => s.id),
     });
     if (ok !== false) {
       setStuReg('');
@@ -191,7 +257,6 @@ export const EntityManagerView = ({
     setEditRegNo(stu.regNo);
     setEditStudentName(stu.name);
     setEditDept(stu.department);
-    setEditSection(stu.section);
     setEditBatch(stu.batch);
   };
 
@@ -200,7 +265,6 @@ export const EntityManagerView = ({
       regNo: editRegNo.trim().toUpperCase(),
       name: editStudentName.trim(),
       department: editDept,
-      section: editSection,
       batch: editBatch,
     });
     if (ok !== false) {
@@ -537,8 +601,8 @@ export const EntityManagerView = ({
                   <th className="py-3 px-4">Reg. Number</th>
                   <th className="py-3 px-4">Student Name</th>
                   <th className="py-3 px-4">Department</th>
-                  <th className="py-3 px-4">Section</th>
                   <th className="py-3 px-4">Batch</th>
+                  <th className="py-3 px-4">Assigned Batch Subjects</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -546,12 +610,16 @@ export const EntityManagerView = ({
                 {filteredStudents.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-sm text-slate-500">
-                      No students found for the selected department, batch, and section.
+                      No students found for the selected department and batch.
                     </td>
                   </tr>
                 ) : (
                   paginatedStudents.map((stu) => {
                     const isEditing = editingStudentId === stu.id;
+                    const assignedIds = resolveStudentEnrolledSubjectIds(stu, subjects);
+                    const assignedCodes = assignedIds
+                      .map((sid) => subjectById.get(sid)?.code)
+                      .filter(Boolean);
                     return (
                       <tr key={stu.id} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 font-mono text-xs font-medium text-slate-900">
@@ -584,10 +652,8 @@ export const EntityManagerView = ({
                           {isEditing ? (
                             <select
                               value={editDept}
-                              onChange={(e) => {
-                                setEditDept(e.target.value);
-                                setEditSection((sectionsByDept[e.target.value] || ['Section A'])[0]);
-                              }}
+                              onChange={(e) => setEditDept(e.target.value)}
+                              aria-label={`Edit department for ${stu.regNo}`}
                               className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                             >
                               {departments.map((d) => (
@@ -598,26 +664,12 @@ export const EntityManagerView = ({
                             stu.department
                           )}
                         </td>
-                        <td className="py-2.5 px-4 text-slate-600">
-                          {isEditing ? (
-                            <select
-                              value={editSection}
-                              onChange={(e) => setEditSection(e.target.value)}
-                              className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
-                            >
-                              {(sectionsByDept[editDept] || ['Section A']).map((sec) => (
-                                <option key={sec} value={sec}>{sec}</option>
-                              ))}
-                            </select>
-                          ) : (
-                            stu.section
-                          )}
-                        </td>
                         <td className="py-2.5 px-4 font-mono text-xs tabular-nums">
                           {isEditing ? (
                             <select
                               value={editBatch}
                               onChange={(e) => setEditBatch(e.target.value)}
+                              aria-label={`Edit batch for ${stu.regNo}`}
                               className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                             >
                               {batches.map((b) => (
@@ -626,6 +678,13 @@ export const EntityManagerView = ({
                             </select>
                           ) : (
                             stu.batch
+                          )}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs text-slate-600 font-mono">
+                          {assignedCodes.length > 0 ? (
+                            assignedCodes.join(', ')
+                          ) : (
+                            <span className="text-slate-400 font-sans">No subjects for batch</span>
                           )}
                         </td>
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -860,6 +919,80 @@ export const EntityManagerView = ({
 
       {activeTab === 'subjects' && (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="p-4 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor="sub-dept" className="block text-xs font-semibold text-slate-700 mb-1">
+                  1. Select Department
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={subDeptSearch}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSubDeptSearch(val);
+                      const q = val.trim().toLowerCase();
+                      const matches = q
+                        ? departments.filter((d) => d.toLowerCase().includes(q))
+                        : departments;
+                      if (matches.length > 0 && !matches.includes(subDept)) {
+                        setSubDept(matches[0]);
+                      }
+                    }}
+                    placeholder="Filter dept..."
+                    aria-label="Search department for subject"
+                    className="px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28"
+                  />
+                  <select
+                    id="sub-dept"
+                    value={subDept}
+                    onChange={(e) => {
+                      setSubDept(e.target.value);
+                      setEditingSubId(null);
+                    }}
+                    className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {filteredSubDepts.length === 0 ? (
+                      <option value={subDept}>No matching department</option>
+                    ) : (
+                      filteredSubDepts.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="sub-batch" className="block text-xs font-semibold text-slate-700 mb-1">
+                  2. Select Academic Batch
+                </label>
+                <select
+                  id="sub-batch"
+                  value={subBatch}
+                  onChange={(e) => {
+                    setSubBatch(e.target.value);
+                    setEditingSubId(null);
+                  }}
+                  className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white font-mono"
+                >
+                  {availableSubjectBatches.map((b) => (
+                    <option key={b} value={b}>
+                      Batch {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <span className="text-xs font-mono text-slate-600">
+              {cohortSubjects.length} subject(s) in {subDept} · Batch {subBatch}
+            </span>
+          </div>
+
           <form onSubmit={handleAddSubject} className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-end gap-3">
             <div>
               <label htmlFor="sub-code" className="block text-xs font-medium text-slate-600 mb-1">Subject Code</label>
@@ -869,7 +1002,7 @@ export const EntityManagerView = ({
                 value={subCode}
                 onChange={(e) => setSubCode(e.target.value)}
                 placeholder="AIDS405"
-                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28"
+                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28 font-mono"
               />
             </div>
             <div>
@@ -882,45 +1015,6 @@ export const EntityManagerView = ({
                 placeholder="Cloud Computing"
                 className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-52"
               />
-            </div>
-            <div>
-              <label htmlFor="sub-dept" className="block text-xs font-medium text-slate-600 mb-1">Department</label>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={subDeptSearch}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setSubDeptSearch(val);
-                    const q = val.trim().toLowerCase();
-                    const matches = q
-                      ? departments.filter((d) => d.toLowerCase().includes(q))
-                      : departments;
-                    if (matches.length > 0 && !matches.includes(subDept)) {
-                      setSubDept(matches[0]);
-                    }
-                  }}
-                  placeholder="Filter dept..."
-                  aria-label="Search department for subject"
-                  className="px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28"
-                />
-                <select
-                  id="sub-dept"
-                  value={subDept}
-                  onChange={(e) => setSubDept(e.target.value)}
-                  className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-                >
-                  {filteredSubDepts.length === 0 ? (
-                    <option value={subDept}>No matching department</option>
-                  ) : (
-                    filteredSubDepts.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))
-                  )}
-                </select>
-              </div>
             </div>
             <div>
               <label htmlFor="sub-count" className="block text-xs font-medium text-slate-600 mb-1">Enrolled</label>
@@ -938,7 +1032,7 @@ export const EntityManagerView = ({
               type="submit"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" /> Add Subject &amp; Exam
+              <Plus className="w-3.5 h-3.5" /> Add to {subDept} ({subBatch})
             </button>
           </form>
 
@@ -948,28 +1042,136 @@ export const EntityManagerView = ({
                 <th className="py-3 px-4">Code</th>
                 <th className="py-3 px-4">Subject Name</th>
                 <th className="py-3 px-4">Department</th>
+                <th className="py-3 px-4">Batch</th>
                 <th className="py-3 px-4 text-right">Enrolled Students</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {subjects.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50">
-                  <td className="py-2.5 px-4 font-mono text-xs font-medium text-slate-900">{s.code}</td>
-                  <td className="py-2.5 px-4 text-slate-900">{s.name}</td>
-                  <td className="py-2.5 px-4 text-slate-600">{s.department}</td>
-                  <td className="py-2.5 px-4 text-right font-mono tabular-nums">{s.enrolledCount}</td>
-                  <td className="py-2.5 px-4 text-right">
-                    <button
-                      onClick={() => onDeleteSubject(s.id)}
-                      aria-label={`Delete subject ${s.code}`}
-                      className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+              {cohortSubjects.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-sm text-slate-500">
+                    No subjects assigned to {subDept} — Batch {subBatch}.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                cohortSubjects.map((s) => {
+                  const isEditingSub = editingSubId === s.id;
+                  return (
+                    <tr key={s.id} className="hover:bg-slate-50">
+                      <td className="py-2.5 px-4 font-mono text-xs font-medium text-slate-900">
+                        {isEditingSub ? (
+                          <input
+                            type="text"
+                            value={editSubValues.code}
+                            onChange={(e) => setEditSubValues({ ...editSubValues, code: e.target.value })}
+                            aria-label={`Edit subject code for ${s.code}`}
+                            className="px-2 py-1 text-xs border border-slate-300 rounded bg-white w-24 font-mono"
+                          />
+                        ) : (
+                          s.code
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-900">
+                        {isEditingSub ? (
+                          <input
+                            type="text"
+                            value={editSubValues.name}
+                            onChange={(e) => setEditSubValues({ ...editSubValues, name: e.target.value })}
+                            aria-label={`Edit subject name for ${s.code}`}
+                            className="px-2 py-1 text-xs border border-slate-300 rounded bg-white w-48"
+                          />
+                        ) : (
+                          s.name
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-600">{s.department}</td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-slate-700">{s.batch}</td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {isEditingSub ? (
+                          <input
+                            type="number"
+                            min={5}
+                            max={300}
+                            value={editSubValues.enrolledCount}
+                            onChange={(e) =>
+                              setEditSubValues({
+                                ...editSubValues,
+                                enrolledCount: Number(e.target.value),
+                              })
+                            }
+                            aria-label={`Edit enrolled count for ${s.code}`}
+                            className="px-2 py-1 text-xs border border-slate-300 rounded bg-white w-20 font-mono text-right"
+                          />
+                        ) : (
+                          s.enrolledCount
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {isEditingSub ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!onUpdateSubject || !editSubValues.code.trim() || !editSubValues.name.trim()) return;
+                                const ok = await onUpdateSubject(s.id, {
+                                  code: editSubValues.code.trim().toUpperCase(),
+                                  name: editSubValues.name.trim(),
+                                  department: editSubValues.department,
+                                  batch: editSubValues.batch,
+                                  enrolledCount: Number(editSubValues.enrolledCount) || 40,
+                                });
+                                if (ok !== false) setEditingSubId(null);
+                              }}
+                              aria-label={`Save subject ${s.code}`}
+                              className="inline-flex items-center p-1.5 text-white bg-blue-700 hover:bg-blue-800 rounded mr-1 cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingSubId(null)}
+                              aria-label="Cancel subject edit"
+                              className="inline-flex items-center p-1.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {onUpdateSubject && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSubId(s.id);
+                                  setEditSubValues({
+                                    code: s.code,
+                                    name: s.name,
+                                    department: s.department,
+                                    batch: s.batch || subBatch,
+                                    enrolledCount: s.enrolledCount,
+                                  });
+                                }}
+                                aria-label={`Edit subject ${s.code}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-blue-700 mr-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              onClick={() => onDeleteSubject(s.id)}
+                              aria-label={`Delete subject ${s.code}`}
+                              className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

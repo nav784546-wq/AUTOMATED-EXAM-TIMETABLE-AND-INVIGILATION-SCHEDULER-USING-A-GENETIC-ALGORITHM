@@ -9,6 +9,10 @@ import {
   validateUniqueStudentRegNo,
   validateUniqueSubjectCode,
 } from '../utils/dataValidation.js';
+import {
+  resolveStudentEnrolledSubjectIds,
+  syncStudentsEnrolledSubjects,
+} from '../utils/batchSubjectSync.js';
 
 export function useExamEntities({
   showSuccess,
@@ -138,12 +142,15 @@ export function useExamEntities({
         setSectionRecords((prev) =>
           prev.map((s) => (s.department === oldName ? { ...s, department: check.value } : s))
         );
-        setStudents((prev) =>
-          prev.map((s) => (s.department === oldName ? { ...s, department: check.value } : s))
+        const nextSubjects = subjects.map((s) =>
+          s.department === oldName ? { ...s, department: check.value } : s
         );
-        setSubjects((prev) =>
-          prev.map((s) => (s.department === oldName ? { ...s, department: check.value } : s))
+        const renamedStudents = students.map((s) =>
+          s.department === oldName ? { ...s, department: check.value } : s
         );
+        const { updatedStudents } = syncStudentsEnrolledSubjects(renamedStudents, nextSubjects);
+        setSubjects(nextSubjects);
+        setStudents(updatedStudents);
         setFaculty((prev) =>
           prev.map((f) => (f.department === oldName ? { ...f, department: check.value } : f))
         );
@@ -246,12 +253,15 @@ export function useExamEntities({
             .map((b) => (b.id === target.id ? { ...b, name: check.value } : b))
             .sort((a, b) => a.name.localeCompare(b.name))
         );
-        setStudents((prev) =>
-          prev.map((s) => (s.batch === oldBatchName ? { ...s, batch: check.value } : s))
+        const nextSubjects = subjects.map((s) =>
+          s.batch === oldBatchName ? { ...s, batch: check.value } : s
         );
-        setSubjects((prev) =>
-          prev.map((s) => (s.batch === oldBatchName ? { ...s, batch: check.value } : s))
+        const renamedStudents = students.map((s) =>
+          s.batch === oldBatchName ? { ...s, batch: check.value } : s
         );
+        const { updatedStudents } = syncStudentsEnrolledSubjects(renamedStudents, nextSubjects);
+        setSubjects(nextSubjects);
+        setStudents(updatedStudents);
         showSuccess(`Batch updated to "${check.value}".`);
         return true;
       } catch (err) {
@@ -380,7 +390,16 @@ export function useExamEntities({
   // --- SUBJECTS ---
   const handleAddSubject = useCallback(
     async (sub) => {
-      const check = validateUniqueSubjectCode(subjects, sub.code);
+      const targetDept = String(sub?.department || '').trim();
+      const targetBatch = String(sub?.batch || '').trim();
+      if (!targetDept || !targetBatch) {
+        showError('Department and academic batch are required for subject assignment.');
+        return false;
+      }
+      const check = validateUniqueSubjectCode(subjects, sub.code, {
+        department: targetDept,
+        batch: targetBatch,
+      });
       if (!check.valid) {
         showError(check.error);
         return false;
@@ -388,19 +407,32 @@ export function useExamEntities({
       try {
         const created = await persistenceService.createSubject({
           ...sub,
+          department: targetDept,
+          batch: targetBatch,
           code: check.value,
         });
-        setSubjects((prev) => [...prev, created].sort((a, b) => a.code.localeCompare(b.code)));
-        showSuccess(`Subject ${created.code} saved to database.`);
+        const nextSubjects = [...subjects, created].sort((a, b) => a.code.localeCompare(b.code));
+        setSubjects(nextSubjects);
+        const { updatedStudents, changedStudents } = syncStudentsEnrolledSubjects(
+          students,
+          nextSubjects
+        );
+        if (changedStudents.length > 0) {
+          setStudents(updatedStudents);
+          void persistenceService.batchUpdateStudentEnrollments(changedStudents);
+        }
+        showSuccess(
+          `Subject ${created.code} (${created.department} · Batch ${created.batch}) saved to database.`
+        );
         void logSystemAuditEvent({
           category: 'academic_data',
           action: 'SUBJECT_CREATED',
-          summary: `Added subject ${created.code} (${created.name}).`,
+          summary: `Added subject ${created.code} (${created.name}) for ${created.department} Batch ${created.batch}.`,
           actorEmail,
           actorUid,
           targetType: 'subject',
           targetId: created.id || '',
-          targetLabel: `${created.code} · ${created.department}`,
+          targetLabel: `${created.code} · ${created.department} (${created.batch})`,
         });
         return true;
       } catch (err) {
@@ -408,7 +440,7 @@ export function useExamEntities({
         return false;
       }
     },
-    [subjects, showError, showSuccess, actorEmail, actorUid]
+    [subjects, students, showError, showSuccess, actorEmail, actorUid]
   );
 
   const handleUpdateSubject = useCallback(
@@ -419,7 +451,17 @@ export function useExamEntities({
         return false;
       }
       const merged = { ...existing, ...updates };
-      const check = validateUniqueSubjectCode(subjects, merged.code, id);
+      const targetDept = String(merged.department || '').trim();
+      const targetBatch = String(merged.batch || '').trim();
+      if (!targetDept || !targetBatch) {
+        showError('Department and academic batch are required.');
+        return false;
+      }
+      const check = validateUniqueSubjectCode(subjects, merged.code, {
+        department: targetDept,
+        batch: targetBatch,
+        excludeId: id,
+      });
       if (!check.valid) {
         showError(check.error);
         return false;
@@ -427,21 +469,32 @@ export function useExamEntities({
       try {
         const saved = await persistenceService.updateSubject(id, {
           ...merged,
+          department: targetDept,
+          batch: targetBatch,
           code: check.value,
         });
-        setSubjects((prev) =>
-          prev.map((s) => (s.id === id ? saved : s)).sort((a, b) => a.code.localeCompare(b.code))
+        const nextSubjects = subjects
+          .map((s) => (s.id === id ? saved : s))
+          .sort((a, b) => a.code.localeCompare(b.code));
+        setSubjects(nextSubjects);
+        const { updatedStudents, changedStudents } = syncStudentsEnrolledSubjects(
+          students,
+          nextSubjects
         );
-        showSuccess(`Subject ${saved.code} updated in database.`);
+        if (changedStudents.length > 0) {
+          setStudents(updatedStudents);
+          void persistenceService.batchUpdateStudentEnrollments(changedStudents);
+        }
+        showSuccess(`Subject ${saved.code} (${saved.department} · Batch ${saved.batch}) updated.`);
         void logSystemAuditEvent({
           category: 'academic_data',
           action: 'SUBJECT_UPDATED',
-          summary: `Updated subject ${saved.code} (${saved.name}).`,
+          summary: `Updated subject ${saved.code} (${saved.name}) for ${saved.department} Batch ${saved.batch}.`,
           actorEmail,
           actorUid,
           targetType: 'subject',
           targetId: id,
-          targetLabel: saved.code,
+          targetLabel: `${saved.code} · ${saved.batch}`,
         });
         return true;
       } catch (err) {
@@ -449,7 +502,7 @@ export function useExamEntities({
         return false;
       }
     },
-    [subjects, showError, showSuccess, actorEmail, actorUid]
+    [subjects, students, showError, showSuccess, actorEmail, actorUid]
   );
 
   const handleDeleteSubject = useCallback(
@@ -458,16 +511,25 @@ export function useExamEntities({
       if (!target) return;
       requestDeleteConfirmation({
         title: 'Delete Subject',
-        message: `Permanently delete subject ${target.code} (${target.name}) from the database?`,
+        message: `Permanently delete subject ${target.code} (${target.name}) from ${target.department} (Batch ${target.batch || '—'})?`,
         onConfirm: async () => {
           try {
             await persistenceService.deleteSubject(id);
-            setSubjects((prev) => prev.filter((s) => s.id !== id));
+            const nextSubjects = subjects.filter((s) => s.id !== id);
+            setSubjects(nextSubjects);
+            const { updatedStudents, changedStudents } = syncStudentsEnrolledSubjects(
+              students,
+              nextSubjects
+            );
+            if (changedStudents.length > 0) {
+              setStudents(updatedStudents);
+              void persistenceService.batchUpdateStudentEnrollments(changedStudents);
+            }
             showSuccess(`Subject ${target.code} deleted.`);
             void logSystemAuditEvent({
               category: 'academic_data',
               action: 'SUBJECT_DELETED',
-              summary: `Deleted subject ${target.code} (${target.name}).`,
+              summary: `Deleted subject ${target.code} (${target.name}) from ${target.department} Batch ${target.batch}.`,
               actorEmail,
               actorUid,
               targetType: 'subject',
@@ -480,7 +542,7 @@ export function useExamEntities({
         },
       });
     },
-    [subjects, requestDeleteConfirmation, showSuccess, showError, actorEmail, actorUid]
+    [subjects, students, requestDeleteConfirmation, showSuccess, showError, actorEmail, actorUid]
   );
 
   // --- HALLS ---
@@ -725,17 +787,21 @@ export function useExamEntities({
         showError(check.error);
         return false;
       }
+      const autoEnrolledIds = resolveStudentEnrolledSubjectIds(stu, subjects);
       try {
         const created = await persistenceService.createStudent({
           ...stu,
           regNo: check.value,
+          enrolledSubjectIds: autoEnrolledIds,
         });
         setStudents((prev) => [...prev, created].sort((a, b) => a.regNo.localeCompare(b.regNo)));
-        showSuccess(`Student ${created.regNo} (${created.name}) saved to database.`);
+        showSuccess(
+          `Student ${created.regNo} (${created.name}) saved with ${created.enrolledSubjectIds?.length || 0} batch subject(s).`
+        );
         void logSystemAuditEvent({
           category: 'academic_data',
           action: 'STUDENT_CREATED',
-          summary: `Added student record ${created.regNo} (${created.name}).`,
+          summary: `Added student record ${created.regNo} (${created.name}) to ${created.department} Batch ${created.batch}.`,
           actorEmail,
           actorUid,
           targetType: 'student',
@@ -748,7 +814,7 @@ export function useExamEntities({
         return false;
       }
     },
-    [students, showError, showSuccess, actorEmail, actorUid]
+    [students, subjects, showError, showSuccess, actorEmail, actorUid]
   );
 
   const handleUpdateStudent = useCallback(
@@ -764,22 +830,26 @@ export function useExamEntities({
         showError(check.error);
         return false;
       }
+      const autoEnrolledIds = resolveStudentEnrolledSubjectIds(merged, subjects);
       try {
         const saved = await persistenceService.updateStudent(id, {
           ...merged,
           regNo: check.value,
+          enrolledSubjectIds: autoEnrolledIds,
         });
         setStudents((prev) =>
           prev.map((s) => (s.id === id ? saved : s)).sort((a, b) => a.regNo.localeCompare(b.regNo))
         );
-        showSuccess(`Student ${saved.regNo} updated in database.`);
+        showSuccess(
+          `Student ${saved.regNo} updated (${saved.enrolledSubjectIds?.length || 0} batch subject(s) assigned).`
+        );
         return true;
       } catch (err) {
         showError(err);
         return false;
       }
     },
-    [students, showError, showSuccess]
+    [students, subjects, showError, showSuccess]
   );
 
   const handleDeleteStudent = useCallback(

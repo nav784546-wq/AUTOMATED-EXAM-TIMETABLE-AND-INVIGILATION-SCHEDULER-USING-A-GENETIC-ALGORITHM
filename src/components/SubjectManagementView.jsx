@@ -1,26 +1,97 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X, Search } from 'lucide-react';
+import { Plus, Pencil, Trash2, Check, X, Search, Layers } from 'lucide-react';
+import { getSubjectsForDepartmentAndBatch } from '../utils/batchSubjectSync.js';
 
 export const SubjectManagementView = ({
-  departments,
-  subjects,
+  departments = [],
+  batches = ['2024', '2025', '2026'],
+  subjects = [],
+  activeDepartmentFilter = 'ALL',
+  activeBatchFilter = 'ALL',
+  onChangeCohortFilter,
   onAddSubject,
   onUpdateSubject,
   onDeleteSubject,
 }) => {
-  const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [department, setDepartment] = useState(departments[0] || 'BCA (AI & DS)');
-  const [semester, setSemester] = useState(3);
-  const [enrolledCount, setEnrolledCount] = useState(50);
+  const availableBatches = useMemo(() => {
+    const set = new Set(batches.length > 0 ? batches : ['2024', '2025', '2026']);
+    subjects.forEach((s) => {
+      if (s?.batch) set.add(String(s.batch).trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [batches, subjects]);
+
+  const [selectedDept, setSelectedDept] = useState(
+    activeDepartmentFilter !== 'ALL' && departments.includes(activeDepartmentFilter)
+      ? activeDepartmentFilter
+      : departments[0] || 'BCA (AI & DS)'
+  );
+  const [selectedBatch, setSelectedBatch] = useState(
+    activeBatchFilter !== 'ALL' && availableBatches.includes(activeBatchFilter)
+      ? activeBatchFilter
+      : availableBatches[0] || '2024'
+  );
 
   React.useEffect(() => {
-    if (departments.length > 0 && !departments.includes(department)) {
-      setDepartment(departments[0]);
+    if (
+      activeDepartmentFilter &&
+      activeDepartmentFilter !== 'ALL' &&
+      (departments.length === 0 || departments.includes(activeDepartmentFilter))
+    ) {
+      setSelectedDept(activeDepartmentFilter);
     }
-  }, [departments, department]);
+  }, [activeDepartmentFilter, departments]);
 
-  const [filterDept, setFilterDept] = useState('ALL');
+  React.useEffect(() => {
+    if (
+      activeDepartmentFilter === 'ALL' &&
+      departments.length > 0 &&
+      !departments.includes(selectedDept)
+    ) {
+      setSelectedDept(departments[0]);
+    }
+  }, [activeDepartmentFilter, departments, selectedDept]);
+
+  React.useEffect(() => {
+    if (
+      activeBatchFilter &&
+      activeBatchFilter !== 'ALL' &&
+      (availableBatches.length === 0 || availableBatches.includes(activeBatchFilter))
+    ) {
+      setSelectedBatch(activeBatchFilter);
+    }
+  }, [activeBatchFilter, availableBatches]);
+
+  React.useEffect(() => {
+    if (
+      activeBatchFilter === 'ALL' &&
+      availableBatches.length > 0 &&
+      !availableBatches.includes(selectedBatch)
+    ) {
+      setSelectedBatch(availableBatches[0]);
+    }
+  }, [activeBatchFilter, availableBatches, selectedBatch]);
+
+  const handleSelectDept = (nextDept) => {
+    setSelectedDept(nextDept);
+    setEditingId(null);
+    if (activeDepartmentFilter !== 'ALL' && onChangeCohortFilter) {
+      onChangeCohortFilter({ department: nextDept });
+    }
+  };
+
+  const handleSelectBatch = (nextBatch) => {
+    setSelectedBatch(nextBatch);
+    setEditingId(null);
+    if (activeBatchFilter !== 'ALL' && onChangeCohortFilter) {
+      onChangeCohortFilter({ batch: nextBatch });
+    }
+  };
+
+  const [code, setCode] = useState('');
+  const [name, setName] = useState('');
+  const [semester, setSemester] = useState(3);
+  const [enrolledCount, setEnrolledCount] = useState(50);
   const [search, setSearch] = useState('');
 
   const [editingId, setEditingId] = useState(null);
@@ -28,30 +99,34 @@ export const SubjectManagementView = ({
     code: '',
     name: '',
     department: '',
+    batch: '',
     semester: 3,
     enrolledCount: 50,
   });
 
+  const cohortSubjects = useMemo(
+    () => getSubjectsForDepartmentAndBatch(subjects, selectedDept, selectedBatch),
+    [subjects, selectedDept, selectedBatch]
+  );
+
   const filteredSubjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return subjects.filter((s) => {
-      if (filterDept !== 'ALL' && s.department !== filterDept) return false;
-      if (!q) return true;
-      return (
-        s.code.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q) ||
-        s.department.toLowerCase().includes(q)
-      );
-    });
-  }, [subjects, filterDept, search]);
+    if (!q) return cohortSubjects;
+    return cohortSubjects.filter(
+      (s) =>
+        String(s.code || '').toLowerCase().includes(q) ||
+        String(s.name || '').toLowerCase().includes(q)
+    );
+  }, [cohortSubjects, search]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
-    if (!code.trim() || !name.trim()) return;
+    if (!code.trim() || !name.trim() || !selectedDept || !selectedBatch) return;
     const ok = await onAddSubject({
       code: code.trim().toUpperCase(),
       name: name.trim(),
-      department,
+      department: selectedDept,
+      batch: selectedBatch,
       semester: Number(semester) || 1,
       enrolledCount: Number(enrolledCount) || 40,
     });
@@ -67,6 +142,7 @@ export const SubjectManagementView = ({
       code: sub.code,
       name: sub.name,
       department: sub.department,
+      batch: sub.batch || selectedBatch,
       semester: sub.semester || 3,
       enrolledCount: sub.enrolledCount,
     });
@@ -78,6 +154,7 @@ export const SubjectManagementView = ({
       code: editValues.code.trim().toUpperCase(),
       name: editValues.name.trim(),
       department: editValues.department,
+      batch: editValues.batch,
       semester: Number(editValues.semester) || 1,
       enrolledCount: Number(editValues.enrolledCount) || 40,
     });
@@ -88,11 +165,106 @@ export const SubjectManagementView = ({
 
   return (
     <div className="space-y-6">
-      {/* Add Subject Form */}
+      {/* Step 1 & Step 2: Department & Academic Batch Cohort Selector */}
+      <div
+        data-testid="subject-cohort-selector"
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-700" />
+              Department &amp; Academic Batch Subject Allocation
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Select a department and academic batch first. Each batch maintains an independent curriculum with zero cross-batch mixing.
+            </p>
+          </div>
+          <span
+            data-testid="active-cohort-badge"
+            className="inline-flex items-center px-3 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900"
+          >
+            {selectedDept} · Batch {selectedBatch} ({cohortSubjects.length} subjects)
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
+          <div>
+            <label
+              htmlFor="sm-cohort-dept"
+              className="block text-xs font-semibold text-slate-700 mb-1.5"
+            >
+              1. Select Department
+            </label>
+            <select
+              id="sm-cohort-dept"
+              data-testid="subject-cohort-dept-select"
+              value={selectedDept}
+              onChange={(e) => handleSelectDept(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              {departments.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="sm-cohort-batch"
+              className="block text-xs font-semibold text-slate-700 mb-1.5"
+            >
+              2. Select Academic Batch
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                id="sm-cohort-batch"
+                data-testid="subject-cohort-batch-select"
+                value={selectedBatch}
+                onChange={(e) => handleSelectBatch(e.target.value)}
+                className="flex-1 min-w-[140px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                {availableBatches.map((b) => (
+                  <option key={b} value={b}>
+                    Batch {b}
+                  </option>
+                ))}
+              </select>
+              <div className="flex flex-wrap items-center gap-1">
+                {availableBatches.map((b) => {
+                  const count = getSubjectsForDepartmentAndBatch(subjects, selectedDept, b).length;
+                  const active = b === selectedBatch;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      data-testid={`subject-batch-tab-${b}`}
+                      onClick={() => handleSelectBatch(b)}
+                      className={`px-2.5 py-1.5 text-xs font-mono rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-blue-700 text-white border-blue-700 font-semibold'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {b} ({count})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Add Subject Form Scoped to Selected Department & Batch */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <h2 className="text-base font-semibold text-slate-900 mb-1">Add New Subject</h2>
+        <h3 className="text-sm font-semibold text-slate-900 mb-1">
+          Add Subject to {selectedDept} — Batch {selectedBatch}
+        </h3>
         <p className="text-xs text-slate-500 mb-4">
-          Register a subject with its code, name, and associated department for exam scheduling.
+          Subjects registered here are bound strictly to {selectedDept} (Batch {selectedBatch}) and auto-assigned to matching students.
         </p>
 
         <form onSubmit={handleAdd} className="flex flex-wrap items-end gap-3">
@@ -102,44 +274,28 @@ export const SubjectManagementView = ({
             </label>
             <input
               id="sm-code"
+              data-testid="subject-add-code"
               type="text"
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              placeholder="e.g. AIDS405"
+              placeholder="e.g. PY101"
               className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white w-32 font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
-          <div className="w-full sm:w-auto">
+          <div className="w-full sm:w-auto flex-1 min-w-[200px]">
             <label htmlFor="sm-name" className="block text-xs font-medium text-slate-600 mb-1">
               Subject Name
             </label>
             <input
               id="sm-name"
+              data-testid="subject-add-name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Natural Language Processing"
-              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white w-full sm:w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="e.g. Python Programming"
+              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white w-full focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
-          </div>
-
-          <div>
-            <label htmlFor="sm-dept" className="block text-xs font-medium text-slate-600 mb-1">
-              Department
-            </label>
-            <select
-              id="sm-dept"
-              value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-            >
-              {departments.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
           </div>
 
           <div>
@@ -174,15 +330,16 @@ export const SubjectManagementView = ({
 
           <button
             type="submit"
+            data-testid="subject-add-submit"
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
-            Add Subject
+            Add to Batch {selectedBatch}
           </button>
         </form>
       </div>
 
-      {/* Subjects Table */}
+      {/* Cohort Subjects Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
@@ -192,39 +349,26 @@ export const SubjectManagementView = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search code or subject..."
-                aria-label="Search subjects"
-                className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                placeholder={`Search ${selectedDept} (${selectedBatch}) subjects...`}
+                aria-label="Search batch subjects"
+                className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
-
-            <select
-              value={filterDept}
-              onChange={(e) => setFilterDept(e.target.value)}
-              aria-label="Filter subjects by department"
-              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="ALL">All Departments</option>
-              {departments.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
           </div>
 
           <span className="text-xs text-slate-500 font-mono tabular-nums">
-            Showing {filteredSubjects.length} of {subjects.length} subjects
+            Showing {filteredSubjects.length} of {cohortSubjects.length} subject(s) in {selectedDept} · Batch {selectedBatch}
           </span>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse" data-testid="subject-cohort-table">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <th className="py-3 px-4">Code</th>
                 <th className="py-3 px-4">Subject Name</th>
                 <th className="py-3 px-4">Department</th>
+                <th className="py-3 px-4">Batch</th>
                 <th className="py-3 px-4 text-right">Semester</th>
                 <th className="py-3 px-4 text-right">Enrolled</th>
                 <th className="py-3 px-4 text-right">Actions</th>
@@ -233,15 +377,15 @@ export const SubjectManagementView = ({
             <tbody className="divide-y divide-slate-200 text-sm">
               {filteredSubjects.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-sm text-slate-500">
-                    No subjects match the current filter.
+                  <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
+                    No subjects assigned to {selectedDept} — Batch {selectedBatch}. Add subjects using the form above.
                   </td>
                 </tr>
               ) : (
                 filteredSubjects.map((sub) => {
                   const isEditing = editingId === sub.id;
                   return (
-                    <tr key={sub.id} className="hover:bg-slate-50">
+                    <tr key={sub.id} data-testid={`subject-row-${sub.id}`} className="hover:bg-slate-50">
                       <td className="py-2.5 px-4 font-mono text-xs font-medium text-slate-900">
                         {isEditing ? (
                           <input
@@ -286,6 +430,26 @@ export const SubjectManagementView = ({
                           </select>
                         ) : (
                           sub.department
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 font-mono text-xs text-slate-700">
+                        {isEditing ? (
+                          <select
+                            value={editValues.batch}
+                            onChange={(e) =>
+                              setEditValues({ ...editValues, batch: e.target.value })
+                            }
+                            aria-label="Edit subject batch"
+                            className="px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
+                          >
+                            {availableBatches.map((b) => (
+                              <option key={b} value={b}>
+                                {b}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          sub.batch
                         )}
                       </td>
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums">

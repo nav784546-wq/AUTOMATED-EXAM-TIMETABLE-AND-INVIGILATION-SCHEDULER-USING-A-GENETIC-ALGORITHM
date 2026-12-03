@@ -3,15 +3,15 @@
  * Propagates HTTP and validation errors directly so failed operations are never ignored.
  */
 
+import { getAuthHeaders } from './authHeaders.js';
+
 const API_BASE = '/api';
 
 async function request(endpoint, options = {}) {
+  const headers = await getAuthHeaders(options.headers);
   const res = await fetch(`${API_BASE}${endpoint}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
     ...options,
+    headers,
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
@@ -184,9 +184,10 @@ export const api = {
     if (examDate) qs.set('examDate', examDate);
     if (session) qs.set('session', session);
     const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+    const headers = await getAuthHeaders();
     const res = await fetch(
       `${API_BASE}/hall-allocation/student/${encodeURIComponent(String(registrationNumber || '').trim())}${queryStr}`,
-      { headers: { 'Content-Type': 'application/json' } }
+      { headers }
     );
     const data = await res.json().catch(() => ({}));
     if (res.status === 404) {

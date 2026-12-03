@@ -17,11 +17,19 @@ import { DashboardSummary } from './DashboardSummary.jsx';
 import { DashboardWidget } from './DashboardWidget.jsx';
 import { ConflictHeatmapWidget } from './ConflictHeatmapWidget.jsx';
 import { PaginationBar } from './PaginationBar.jsx';
-import { computeDashboardSummary } from '../utils/dashboardMetrics.js';
+import {
+  computeScopedDashboardSummary,
+  filterScheduleByDepartmentAndSemester,
+} from '../utils/dashboardMetrics.js';
+import {
+  EXAM_SESSIONS,
+  formatShortDisplayDate,
+  hasExamConflict,
+} from '../utils/scheduleHelpers.js';
 import { useFocusTrap } from '../hooks/useFocusTrap.js';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
 
-const SESSIONS = ['FN (09:30 - 12:30)', 'AN (14:00 - 17:00)'];
+const SESSIONS = EXAM_SESSIONS;
 
 function isAssignmentPending(row, facultyById) {
   const invId = row.invigilatorId || row.facultyId;
@@ -32,17 +40,7 @@ function isAssignmentPending(row, facultyById) {
   return false;
 }
 
-function hasAssignmentConflict(row) {
-  return Boolean(
-    row.hasStudentClash ||
-      row.hasInvigilatorConflict ||
-      row.hasCapacityIssue ||
-      row.hasHallDoubleBooking ||
-      row.hasDepartmentDateViolation ||
-      row.hasDepartmentGapViolation ||
-      row.hasDepartmentIndependenceViolation
-  );
-}
+const hasAssignmentConflict = hasExamConflict;
 
 function QuickEditExamModal({
   exam,
@@ -114,7 +112,7 @@ function QuickEditExamModal({
             <h3 id="quick-edit-exam-title" className="text-base font-semibold text-slate-900">
               Quick Edit Assignment
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5 font-mono">
+            <p className="text-xs text-slate-600 mt-0.5 font-mono">
               {exam.subjectCode} · {exam.subjectName}
             </p>
           </div>
@@ -123,7 +121,7 @@ function QuickEditExamModal({
             disabled={saving}
             onClick={onClose}
             aria-label="Close quick edit dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -160,6 +158,12 @@ function QuickEditExamModal({
                 </option>
               ))}
             </select>
+            {session !== exam.session && (
+              <p className="mt-1 text-[11px] text-blue-700">
+                Changing session will sync all subjects in {exam.department}
+                {exam.batch ? ` (Batch ${exam.batch})` : ''}.
+              </p>
+            )}
           </div>
 
           <div>
@@ -285,6 +289,8 @@ function ExamDetailsModal({ exam, students = [], onClose }) {
     issues.push('Minimum gap days between consecutive examinations of this department violated');
   if (exam.hasDepartmentIndependenceViolation)
     issues.push('Multiple departments scheduled on the same date (disallowed by active policy)');
+  if (exam.hasSessionConsistencyViolation)
+    issues.push('Mixed FN/AN session within the same department and batch');
 
   return (
     <div
@@ -307,18 +313,17 @@ function ExamDetailsModal({ exam, students = [], onClose }) {
             <h3 id="exam-details-title" className="text-base font-semibold text-slate-900">
               {exam.subjectCode} · {exam.subjectName}
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-600 mt-0.5">
               {exam.department}
               {exam.batch ? ` · Batch ${exam.batch}` : ''}
               {exam.semester ? ` · Sem ${exam.semester}` : ''}
-              {exam.section ? ` · ${exam.section}` : ''}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close exam details dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -435,6 +440,7 @@ export const OverviewDashboard = ({
   students,
   departments,
   departmentRecords = [],
+  batches = [],
   subjects = [],
   policy = {},
   availableDates = [],
@@ -443,10 +449,37 @@ export const OverviewDashboard = ({
   onUpdateScheduledExam,
   onBatchApplyQuickFix,
   onNavigate,
+  selectedDepartment: controlledDepartment,
+  onSelectDepartment,
+  selectedBatch: controlledBatch,
+  onSelectBatch,
 }) => {
-  const [selectedDepartment, setSelectedDepartment] = useState('ALL');
+  const [localDepartment, setLocalDepartment] = useState('ALL');
+  const [selectedSemester, setSelectedSemester] = useState('ALL');
+  const [localBatch, setLocalBatch] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  const selectedDepartment =
+    controlledDepartment !== undefined ? controlledDepartment : localDepartment;
+  const selectedBatch =
+    controlledBatch !== undefined ? controlledBatch : localBatch;
+
+  const setSelectedDepartment = (nextDept) => {
+    if (onSelectDepartment) {
+      onSelectDepartment(nextDept);
+    } else {
+      setLocalDepartment(nextDept);
+    }
+  };
+
+  const setSelectedBatch = (nextBatch) => {
+    if (onSelectBatch) {
+      onSelectBatch(nextBatch);
+    } else {
+      setLocalBatch(nextBatch);
+    }
+  };
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
@@ -464,23 +497,42 @@ export const OverviewDashboard = ({
 
   const summaryStats = useMemo(
     () =>
-      computeDashboardSummary({
+      computeScopedDashboardSummary({
         schedule: gaResult.schedule,
         halls,
         faculty,
         students,
         departments,
+        subjects,
+        conflicts: gaResult.conflicts,
+        selectedDepartment,
+        selectedSemester,
+        selectedBatch,
       }),
-    [gaResult.schedule, halls, faculty, students, departments]
+    [
+      gaResult.schedule,
+      gaResult.conflicts,
+      halls,
+      faculty,
+      students,
+      departments,
+      subjects,
+      selectedDepartment,
+      selectedSemester,
+      selectedBatch,
+    ]
   );
 
   const filteredAssignments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return gaResult.schedule.filter((row) => {
-      if (selectedDepartment !== 'ALL' && row.department !== selectedDepartment) {
-        return false;
-      }
-
+    const scoped = filterScheduleByDepartmentAndSemester({
+      schedule: gaResult.schedule,
+      subjects,
+      department: selectedDepartment,
+      semester: selectedSemester,
+      batch: selectedBatch,
+    });
+    return scoped.filter((row) => {
       const hasConflict = hasAssignmentConflict(row);
       const isPending = isAssignmentPending(row, facultyById);
 
@@ -494,14 +546,24 @@ export const OverviewDashboard = ({
         String(row.subjectCode || '').toLowerCase().includes(q) ||
         String(row.hallNumber || '').toLowerCase().includes(q) ||
         String(row.invigilatorName || '').toLowerCase().includes(q) ||
-        String(row.department || '').toLowerCase().includes(q)
+        String(row.department || '').toLowerCase().includes(q) ||
+        String(row.batch || '').toLowerCase().includes(q)
       );
     });
-  }, [gaResult.schedule, selectedDepartment, statusFilter, searchQuery, facultyById]);
+  }, [
+    gaResult.schedule,
+    subjects,
+    selectedDepartment,
+    selectedSemester,
+    selectedBatch,
+    statusFilter,
+    searchQuery,
+    facultyById,
+  ]);
 
   useEffect(() => {
     setPage(1);
-  }, [selectedDepartment, statusFilter, searchQuery]);
+  }, [selectedDepartment, selectedSemester, selectedBatch, statusFilter, searchQuery]);
 
   const paginatedAssignments = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -550,38 +612,55 @@ export const OverviewDashboard = ({
         availableClassrooms={summaryStats.availableClassrooms}
         totalClassrooms={summaryStats.totalClassrooms}
         pendingInvigilations={summaryStats.pendingInvigilations}
-        hallUtilizationRate={gaResult.conflicts?.utilizationRate ?? 0}
-        totalHardViolations={gaResult.conflicts?.totalHardViolations ?? 0}
-        departmentWarnings={gaResult.conflicts?.departmentWarnings ?? 0}
+        hallUtilizationRate={summaryStats.hallUtilizationRate}
+        totalHardViolations={summaryStats.totalHardViolations}
+        departmentWarnings={summaryStats.departmentWarnings}
         bestFitness={gaResult.bestFitness ?? 0}
         convergedAtGeneration={gaResult.convergedAtGeneration ?? 0}
         executionTimeMs={gaResult.executionTimeMs ?? 0}
         workloadStdDev={gaResult.conflicts?.workloadStdDev ?? 0}
+        isFiltered={summaryStats.isFiltered}
       />
 
-      {/* Synchronized Department Cross-Filter Indicator */}
-      {selectedDepartment !== 'ALL' && (
+      {/* Synchronized Department, Batch & Semester Cross-Filter Indicator */}
+      {(selectedDepartment !== 'ALL' || selectedSemester !== 'ALL' || selectedBatch !== 'ALL') && (
         <div
           data-testid="active-department-filter-banner"
           className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">Active Department Filter:</span>
-            <span className="font-semibold bg-white border border-blue-200 px-2.5 py-0.5 rounded-md text-blue-800">
-              {selectedDepartment}
-            </span>
-            <span className="text-blue-700 font-mono tabular-nums">
+            <span className="font-semibold">Active Dashboard Filter:</span>
+            {selectedDepartment !== 'ALL' && (
+              <span className="font-semibold bg-white border border-blue-200 px-2.5 py-0.5 rounded-md text-blue-800">
+                {selectedDepartment}
+              </span>
+            )}
+            {selectedBatch !== 'ALL' && (
+              <span className="font-semibold bg-white border border-blue-200 px-2.5 py-0.5 rounded-md text-blue-800 font-mono">
+                Batch {selectedBatch}
+              </span>
+            )}
+            {selectedSemester !== 'ALL' && (
+              <span className="font-semibold bg-white border border-blue-200 px-2.5 py-0.5 rounded-md text-blue-800">
+                Semester {selectedSemester}
+              </span>
+            )}
+            <span className="text-blue-800 font-mono tabular-nums">
               ({filteredAssignments.length} matching assignment{filteredAssignments.length === 1 ? '' : 's'})
             </span>
           </div>
           <button
             type="button"
-            onClick={() => setSelectedDepartment('ALL')}
+            onClick={() => {
+              setSelectedDepartment('ALL');
+              setSelectedBatch('ALL');
+              setSelectedSemester('ALL');
+            }}
             data-testid="clear-department-filter-btn"
             className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-blue-800 bg-white border border-blue-300 rounded-lg hover:bg-blue-100 cursor-pointer"
           >
             <FilterX className="w-3.5 h-3.5" />
-            Clear Department Filter
+            Clear Filters
           </button>
         </div>
       )}
@@ -591,8 +670,13 @@ export const OverviewDashboard = ({
         schedule={gaResult.schedule}
         departments={departments}
         subjects={subjects}
+        batches={batches}
         selectedDepartment={selectedDepartment}
         onSelectDepartment={setSelectedDepartment}
+        selectedSemester={selectedSemester}
+        onSelectSemester={setSelectedSemester}
+        selectedBatch={selectedBatch}
+        onSelectBatch={setSelectedBatch}
       />
 
       {/* Synchronized Conflict Heatmap + Quick Fix & Batch Auto-Resolve */}
@@ -652,7 +736,7 @@ export const OverviewDashboard = ({
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
             <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
               <div className="relative flex-1 min-w-[210px] max-w-sm">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
@@ -680,13 +764,15 @@ export const OverviewDashboard = ({
                 <option value="PENDING">Pending Assignments</option>
               </select>
 
-              {(searchQuery || statusFilter !== 'ALL' || selectedDepartment !== 'ALL') && (
+              {(searchQuery || statusFilter !== 'ALL' || selectedDepartment !== 'ALL' || selectedBatch !== 'ALL' || selectedSemester !== 'ALL') && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     setStatusFilter('ALL');
                     setSelectedDepartment('ALL');
+                    setSelectedBatch('ALL');
+                    setSelectedSemester('ALL');
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
                 >
@@ -696,7 +782,7 @@ export const OverviewDashboard = ({
               )}
             </div>
 
-            <span className="text-xs text-slate-500 font-mono tabular-nums">
+            <span className="text-xs text-slate-600 font-mono tabular-nums">
               {filteredAssignments.length} of {gaResult.schedule.length} assignment(s)
             </span>
           </div>
@@ -705,7 +791,7 @@ export const OverviewDashboard = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                 <th className="py-3 px-4">Date &amp; Session</th>
                 <th className="py-3 px-4">Subject</th>
                 <th className="py-3 px-4 text-right">Students</th>
@@ -719,7 +805,7 @@ export const OverviewDashboard = ({
             <tbody className="divide-y divide-slate-200 text-sm">
               {paginatedAssignments.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                  <td colSpan={8} className="py-10 text-center text-sm text-slate-600">
                     No room or invigilation assignments match the current search and filters.
                   </td>
                 </tr>
@@ -736,7 +822,7 @@ export const OverviewDashboard = ({
                     >
                       <td className="py-3 px-4 whitespace-nowrap">
                         <div className="font-mono text-xs font-medium text-slate-900 tabular-nums">
-                          {row.date}
+                          {formatShortDisplayDate(row.date)}
                         </div>
                         <span
                           className={`mt-1 inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[11px] font-semibold ${getSessionBadgeClasses(
@@ -748,8 +834,9 @@ export const OverviewDashboard = ({
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-medium text-slate-900">{row.subjectName}</div>
-                        <div className="text-xs text-slate-500 font-mono">
+                        <div className="text-xs text-slate-600 font-mono">
                           {row.subjectCode} · {row.department}
+                          {row.batch ? ` · Batch ${row.batch}` : ''}
                         </div>
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
@@ -763,7 +850,7 @@ export const OverviewDashboard = ({
                       </td>
                       <td className="py-3 px-4">
                         <div className="text-slate-900">{row.invigilatorName || 'Unassigned'}</div>
-                        <div className="text-xs text-slate-500">{row.invigilatorDept || '—'}</div>
+                        <div className="text-xs text-slate-600">{row.invigilatorDept || '—'}</div>
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         {hasIssue ? (

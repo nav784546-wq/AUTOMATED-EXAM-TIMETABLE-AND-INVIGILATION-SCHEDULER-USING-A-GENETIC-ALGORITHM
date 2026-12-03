@@ -1,13 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Cpu,
   Database,
   FileSpreadsheet,
-  LogOut,
   Play,
-  ShieldCheck,
   Building2,
   BookOpen,
   DoorOpen,
@@ -26,28 +24,69 @@ import {
 } from 'lucide-react';
 import { LoginScreen } from './components/LoginScreen.jsx';
 import { ResetPassword } from './components/auth/ResetPassword.jsx';
-import { AdministratorManagementView } from './components/AdministratorManagementView.jsx';
 import { OverviewDashboard } from './components/OverviewDashboard.jsx';
-import { GASchedulerView } from './components/GASchedulerView.jsx';
-import { EntityManagerView } from './components/EntityManagerView.jsx';
-import { DepartmentManagementView } from './components/DepartmentManagementView.jsx';
-import { SubjectManagementView } from './components/SubjectManagementView.jsx';
-import { HallManagementView } from './components/HallManagementView.jsx';
-import { FacultyManagementView } from './components/FacultyManagementView.jsx';
-import { ExamSchedulerView } from './components/ExamSchedulerView.jsx';
-import { SeatingArrangementView } from './components/SeatingArrangementView.jsx';
-import { ConflictReportView } from './components/ConflictReportView.jsx';
-import { ReportsExportView } from './components/ReportsExportView.jsx';
+import { SidebarNav } from './components/SidebarNav.jsx';
 import { ProtectedRoute } from './components/ProtectedRoute.jsx';
 import { ConfirmDialog } from './components/ConfirmDialog.jsx';
 import { DashboardSkeleton } from './components/DashboardSkeleton.jsx';
 import { useAuth } from './contexts/AuthContext.js';
+import { isLocalPreviewAutostart } from './services/authHeaders.js';
 import { persistenceService } from './services/persistenceService.js';
 import { parsePasswordResetActionParams } from './utils/authErrors.js';
+import {
+  clearCohortFilter,
+  loadCohortFilter,
+  normalizePersistedCohortFilter,
+  saveCohortFilter,
+} from './utils/cohortFilterStorage.js';
 import { formatErrorMessage, useToastConfirm } from './hooks/useToastConfirm.js';
 import { useExamEntities } from './hooks/useExamEntities.js';
 import { useScheduleState } from './hooks/useScheduleState.js';
 import { useFocusTrap } from './hooks/useFocusTrap.js';
+
+const AdministratorManagementView = lazy(() =>
+  import('./components/AdministratorManagementView.jsx').then((m) => ({
+    default: m.AdministratorManagementView,
+  }))
+);
+const GASchedulerView = lazy(() =>
+  import('./components/GASchedulerView.jsx').then((m) => ({ default: m.GASchedulerView }))
+);
+const EntityManagerView = lazy(() =>
+  import('./components/EntityManagerView.jsx').then((m) => ({ default: m.EntityManagerView }))
+);
+const DepartmentManagementView = lazy(() =>
+  import('./components/DepartmentManagementView.jsx').then((m) => ({
+    default: m.DepartmentManagementView,
+  }))
+);
+const SubjectManagementView = lazy(() =>
+  import('./components/SubjectManagementView.jsx').then((m) => ({
+    default: m.SubjectManagementView,
+  }))
+);
+const HallManagementView = lazy(() =>
+  import('./components/HallManagementView.jsx').then((m) => ({ default: m.HallManagementView }))
+);
+const FacultyManagementView = lazy(() =>
+  import('./components/FacultyManagementView.jsx').then((m) => ({
+    default: m.FacultyManagementView,
+  }))
+);
+const ExamSchedulerView = lazy(() =>
+  import('./components/ExamSchedulerView.jsx').then((m) => ({ default: m.ExamSchedulerView }))
+);
+const SeatingArrangementView = lazy(() =>
+  import('./components/SeatingArrangementView.jsx').then((m) => ({
+    default: m.SeatingArrangementView,
+  }))
+);
+const ConflictReportView = lazy(() =>
+  import('./components/ConflictReportView.jsx').then((m) => ({ default: m.ConflictReportView }))
+);
+const ReportsExportView = lazy(() =>
+  import('./components/ReportsExportView.jsx').then((m) => ({ default: m.ReportsExportView }))
+);
 
 const PAGE_TITLES = {
   overview: 'Examination Control Overview',
@@ -70,7 +109,8 @@ export default function App() {
   const navigate = useNavigate();
 
   const autostart =
-    new URLSearchParams(location.search).get('autostart') === '1';
+    !import.meta.env.PROD &&
+    (new URLSearchParams(location.search).get('autostart') === '1' || isLocalPreviewAutostart());
 
   const adminEmail =
     user?.email || user?.displayName || (autostart ? 'controller@university.edu' : '');
@@ -90,6 +130,10 @@ export default function App() {
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [cohortFilter, setCohortFilter] = useState(() =>
+    loadCohortFilter(typeof window !== 'undefined' ? window.localStorage : null)
+  );
+  const didSyncInitialCohortScopeRef = useRef(false);
 
   const closeMobileNav = useCallback(() => {
     setIsMobileNavOpen(false);
@@ -234,6 +278,89 @@ export default function App() {
     hydrateFromDatabase();
   }, [resetAction?.isResetRoute, authLoading, user, autostart, hydrateFromDatabase]);
 
+  const availableSidebarBatches = useMemo(() => {
+    const set = new Set(Array.isArray(batches) ? batches : []);
+    subjects.forEach((s) => {
+      if (s?.batch) set.add(String(s.batch).trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [batches, subjects]);
+
+  const syncGaScopeToCohort = useCallback(
+    (nextCohort) => {
+      const hasDept = nextCohort.department !== 'ALL';
+      const hasBatch = nextCohort.batch !== 'ALL';
+      setGaConfig((prev) => ({
+        ...prev,
+        scope: hasDept || hasBatch ? 'SELECTED' : 'ALL',
+        selectedDepartments: hasDept ? [nextCohort.department] : [],
+        selectedBatches: hasBatch ? [nextCohort.batch] : [],
+        selectedCourses: [],
+      }));
+    },
+    [setGaConfig]
+  );
+
+  useEffect(() => {
+    if (isDataLoading || departments.length === 0) return;
+    setCohortFilter((prev) => {
+      const normalized = normalizePersistedCohortFilter(
+        prev,
+        departments,
+        availableSidebarBatches
+      );
+      if (
+        normalized.department !== prev.department ||
+        normalized.batch !== prev.batch
+      ) {
+        saveCohortFilter(
+          normalized,
+          typeof window !== 'undefined' ? window.localStorage : null
+        );
+      }
+      if (!didSyncInitialCohortScopeRef.current) {
+        didSyncInitialCohortScopeRef.current = true;
+        if (normalized.department !== 'ALL' || normalized.batch !== 'ALL') {
+          syncGaScopeToCohort(normalized);
+        }
+      }
+      if (
+        normalized.department !== prev.department ||
+        normalized.batch !== prev.batch
+      ) {
+        return normalized;
+      }
+      return prev;
+    });
+  }, [isDataLoading, departments, availableSidebarBatches, syncGaScopeToCohort]);
+
+  const updateCohortFilter = useCallback(
+    (patch) => {
+      setCohortFilter((prev) => {
+        const next = normalizePersistedCohortFilter(
+          { ...prev, ...patch },
+          departments,
+          availableSidebarBatches
+        );
+        saveCohortFilter(
+          next,
+          typeof window !== 'undefined' ? window.localStorage : null
+        );
+        syncGaScopeToCohort(next);
+        return next;
+      });
+    },
+    [departments, availableSidebarBatches, syncGaScopeToCohort]
+  );
+
+  const resetCohortFilter = useCallback(() => {
+    const cleared = clearCohortFilter(
+      typeof window !== 'undefined' ? window.localStorage : null
+    );
+    setCohortFilter(cleared);
+    syncGaScopeToCohort(cleared);
+  }, [syncGaScopeToCohort]);
+
   const handleReturnFromPasswordReset = useCallback(
     async (prefillEmail = '', resetSuccess = false) => {
       if (resetSuccess && user) {
@@ -316,78 +443,24 @@ export default function App() {
           />
         )}
 
-        <aside
-          ref={mobileNavRef}
-          role={isMobileNavOpen ? 'dialog' : undefined}
-          aria-modal={isMobileNavOpen ? 'true' : undefined}
-          aria-label="Sidebar Navigation"
-          tabIndex={-1}
-          data-testid="sidebar-nav"
-          className={`fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-slate-200 flex flex-col justify-between shrink-0 no-print transition-transform duration-200 ease-out focus:outline-none lg:static lg:translate-x-0 ${
-            isMobileNavOpen ? 'translate-x-0' : '-translate-x-full'
-          }`}
-        >
-          <div className="flex flex-col min-h-0 flex-1">
-            <div className="h-16 px-5 lg:px-6 flex items-center justify-between gap-2.5 border-b border-slate-200 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
-                  <ShieldCheck className="w-4 h-4" />
-                </div>
-                <span className="font-display font-bold text-base tracking-tight text-slate-900 whitespace-nowrap">
-                  ExamGrid GA
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={closeMobileNav}
-                aria-label="Close navigation menu"
-                className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <nav className="p-4 space-y-1 overflow-y-auto flex-1" aria-label="Main Navigation">
-              {navItems.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    data-testid={`nav-${item.id}`}
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      closeMobileNav();
-                    }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                      active
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    {item.icon}
-                    {item.label}
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
-
-          <div className="p-4 border-t border-slate-200 space-y-3 shrink-0">
-            <div className="px-2">
-              <div className="text-xs font-medium text-slate-900 truncate">{adminEmail}</div>
-              <div className="text-xs text-slate-500">Examination Controller</div>
-            </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-              Sign Out
-            </button>
-          </div>
-        </aside>
+        <SidebarNav
+          navItems={navItems}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          departments={departments}
+          batches={availableSidebarBatches}
+          subjects={subjects}
+          selectedDepartment={cohortFilter.department}
+          selectedBatch={cohortFilter.batch}
+          onChangeDepartment={(dept) => updateCohortFilter({ department: dept })}
+          onChangeBatch={(batch) => updateCohortFilter({ batch })}
+          onResetCohortFilter={resetCohortFilter}
+          adminEmail={adminEmail}
+          onSignOut={handleSignOut}
+          isMobileNavOpen={isMobileNavOpen}
+          onCloseMobileNav={closeMobileNav}
+          mobileNavRef={mobileNavRef}
+        />
 
         <div className="flex-1 flex flex-col min-w-0">
           <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0 no-print">
@@ -401,8 +474,8 @@ export default function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <span className="hidden sm:inline text-slate-400">ExamGrid</span>
-              <span className="hidden sm:inline text-slate-300">/</span>
+              <span className="hidden sm:inline text-slate-600">ExamGrid</span>
+              <span className="hidden sm:inline text-slate-400">/</span>
               <h1 className="font-semibold text-slate-900 truncate">{PAGE_TITLES[activeTab]}</h1>
             </div>
 
@@ -529,7 +602,7 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <>
+              <Suspense fallback={<DashboardSkeleton />}>
                 {activeTab === 'overview' && (
                   <OverviewDashboard
                     gaResult={gaResult}
@@ -538,6 +611,7 @@ export default function App() {
                     students={students}
                     departments={departments}
                     departmentRecords={departmentRecords}
+                    batches={batches}
                     subjects={subjects}
                     policy={activePolicy}
                     availableDates={gaConfig.availableDates}
@@ -546,6 +620,10 @@ export default function App() {
                     onUpdateScheduledExam={handleUpdateScheduledExam}
                     onBatchApplyQuickFix={handleBatchUpdateScheduledExams}
                     onNavigate={(tab) => setActiveTab(tab)}
+                    selectedDepartment={cohortFilter.department}
+                    onSelectDepartment={(dept) => updateCohortFilter({ department: dept })}
+                    selectedBatch={cohortFilter.batch}
+                    onSelectBatch={(batch) => updateCohortFilter({ batch })}
                   />
                 )}
 
@@ -602,6 +680,8 @@ export default function App() {
                     onChangeSingleDaySession={setSingleDaySession}
                     onFinalizeSingleDaySchedule={handleFinalizeSingleDaySchedule}
                     onUpdateScheduledExam={handleUpdateScheduledExam}
+                    activeDepartmentFilter={cohortFilter.department}
+                    activeBatchFilter={cohortFilter.batch}
                   />
                 )}
 
@@ -644,7 +724,11 @@ export default function App() {
                 {activeTab === 'subjects' && (
                   <SubjectManagementView
                     departments={departments}
+                    batches={batches}
                     subjects={subjects}
+                    activeDepartmentFilter={cohortFilter.department}
+                    activeBatchFilter={cohortFilter.batch}
+                    onChangeCohortFilter={updateCohortFilter}
                     onAddSubject={handleAddSubject}
                     onUpdateSubject={handleUpdateSubject}
                     onDeleteSubject={handleDeleteSubject}
@@ -681,6 +765,8 @@ export default function App() {
                     halls={halls}
                     faculty={faculty}
                     students={students}
+                    activeDepartmentFilter={cohortFilter.department}
+                    activeBatchFilter={cohortFilter.batch}
                     onAddDepartment={handleAddDepartment}
                     onRenameDepartment={handleRenameDepartment}
                     onDeleteDepartment={handleDeleteDepartment}
@@ -688,6 +774,7 @@ export default function App() {
                     onEditBatch={handleEditBatch}
                     onDeleteBatch={handleDeleteBatch}
                     onAddSubject={handleAddSubject}
+                    onUpdateSubject={handleUpdateSubject}
                     onDeleteSubject={handleDeleteSubject}
                     onAddHall={handleAddHall}
                     onToggleHall={handleToggleHall}
@@ -701,7 +788,16 @@ export default function App() {
                   />
                 )}
 
-                {activeTab === 'reports' && <ReportsExportView gaResult={gaResult} />}
+                {activeTab === 'reports' && (
+                  <ReportsExportView
+                    gaResult={gaResult}
+                    departments={departments}
+                    batches={batches}
+                    subjects={subjects}
+                    activeDepartmentFilter={cohortFilter.department}
+                    activeBatchFilter={cohortFilter.batch}
+                  />
+                )}
 
                 {activeTab === 'admin-management' && (
                   <AdministratorManagementView
@@ -712,7 +808,7 @@ export default function App() {
                     requestDeleteConfirmation={requestDeleteConfirmation}
                   />
                 )}
-              </>
+              </Suspense>
             )}
           </main>
         </div>

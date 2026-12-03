@@ -2,6 +2,7 @@ import React from 'react';
 import { useAuth } from '../contexts/AuthContext.js';
 import { LoginScreen } from './LoginScreen.jsx';
 import { Loader2 } from 'lucide-react';
+import { isLocalPreviewAutostart } from '../services/authHeaders.js';
 
 /**
  * ProtectedRoute component that checks for an authenticated user via AuthContext.
@@ -12,9 +13,7 @@ import { Loader2 } from 'lucide-react';
 export function ProtectedRoute({ children, fallback = null }) {
   const { user, loading } = useAuth();
 
-  const autostart =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('autostart') === '1';
+  const autostart = isLocalPreviewAutostart();
 
   if (loading && !autostart) {
     return (

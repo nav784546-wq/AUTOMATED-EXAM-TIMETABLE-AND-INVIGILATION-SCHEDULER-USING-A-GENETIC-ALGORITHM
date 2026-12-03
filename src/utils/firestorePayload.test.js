@@ -18,6 +18,7 @@ const ALLOWED_SCHEDULE_UPDATE_KEYS = new Set([
   'convergedAtGeneration',
   'executionTimeMs',
   'scope',
+  'isConfirmed',
   'updatedBy',
   'updatedAt',
 ]);
@@ -118,6 +119,7 @@ test('creates new documents with mode set when neither schedule nor timetable ex
       executionTimeMs: 120,
     },
     scope: 'SINGLE_DAY',
+    isConfirmed: true,
     uid: 'user-abc',
     timestampToken: TIMESTAMP_TOKEN,
     schedExists: false,
@@ -129,6 +131,7 @@ test('creates new documents with mode set when neither schedule nor timetable ex
   assert.equal(plan.scheduleMutation.data.createdBy, 'user-abc');
   assert.equal(plan.scheduleMutation.data.createdAt, TIMESTAMP_TOKEN);
   assert.equal(plan.scheduleMutation.data.scope, 'SINGLE_DAY');
+  assert.equal(plan.scheduleMutation.data.isConfirmed, true);
 
   assert.equal(plan.timetableMutation.mode, 'set');
   assert.equal(plan.timetableMutation.data.id, 'tt-sched-new1');

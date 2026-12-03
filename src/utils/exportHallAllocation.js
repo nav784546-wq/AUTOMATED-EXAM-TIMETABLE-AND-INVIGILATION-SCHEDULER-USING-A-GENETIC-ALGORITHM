@@ -1,6 +1,6 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   buildCombinedHallReportRows,
   buildDepartmentWiseHallReportRows,
@@ -182,14 +182,28 @@ export function downloadHallAllocationPDF(plan, reportType = 'COMBINED', meta = 
   doc.save(`${buildSafeFileStem(plan, meta)}.pdf`);
 }
 
-export function downloadHallAllocationExcel(plan, meta = {}) {
-  if (!plan) return;
-  const wb = XLSX.utils.book_new();
+export async function buildHallAllocationExcelBuffer(plan, meta = {}) {
+  if (!plan) return null;
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ExamGrid GA';
+  wb.created = new Date();
+
   const pct = plan.targetPercentage || 50;
   const maxDepts = plan.maxDeptsPerHall || 2;
 
-  const summarySheetData = [
-    ['Examination Hall Allocation Summary'],
+  const styleHeaderRow = (row, argbFill = 'FF1D4ED8') => {
+    row.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+    row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: argbFill } };
+    row.alignment = { vertical: 'middle' };
+    row.height = 22;
+  };
+
+  // 1. Summary Sheet
+  const wsSummary = wb.addWorksheet('Summary');
+  wsSummary.columns = [{ width: 28 }, { width: 48 }];
+  const titleRow = wsSummary.addRow(['Examination Hall Allocation Summary']);
+  titleRow.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+  const summaryRows = [
     ['Exam Date', plan.examDate || meta.examDate || ''],
     ['Session', formatSessionLabel(plan.session || meta.session)],
     ['Departments', (plan.selectedDepartments || []).join(', ')],
@@ -205,51 +219,95 @@ export function downloadHallAllocationExcel(plan, meta = {}) {
     ['Halls Used', plan.hallsRequired ?? 0],
     ['Remaining Available Capacity', plan.remainingAvailableCapacity ?? 0],
   ];
-  const wsSummary = XLSX.utils.aoa_to_sheet(summarySheetData);
-  wsSummary['!cols'] = [{ wch: 28 }, { wch: 48 }];
-  XLSX.utils.book_append_sheet(wb, wsSummary, 'Summary');
+  summaryRows.forEach((r) => {
+    const added = wsSummary.addRow(r);
+    added.getCell(1).font = { bold: true, color: { argb: 'FF334155' } };
+  });
 
+  // 2. Dept-Wise Allocation Sheet
   const deptFilter = meta.departmentFilter || 'ALL';
   const deptWiseRows = buildDepartmentWiseHallReportRows(plan, deptFilter);
-  const wsDept = XLSX.utils.json_to_sheet(
-    deptWiseRows.map((r) => ({
-      'Examination Hall': r.hallNumber,
-      Building: r.building || '',
-      Department: r.department,
-      'Registration Number Range': r.regNoRange,
-      Students: r.studentCount,
-      'Hall Capacity': r.hallCapacity,
-    }))
-  );
-  wsDept['!cols'] = [{ wch: 18 }, { wch: 24 }, { wch: 30 }, { wch: 26 }, { wch: 12 }, { wch: 14 }];
-  XLSX.utils.book_append_sheet(wb, wsDept, 'Dept-Wise Allocation');
+  const wsDept = wb.addWorksheet('Dept-Wise Allocation');
+  wsDept.columns = [
+    { header: 'Examination Hall', key: 'hall', width: 18 },
+    { header: 'Building', key: 'building', width: 24 },
+    { header: 'Department', key: 'department', width: 30 },
+    { header: 'Registration Number Range', key: 'range', width: 26 },
+    { header: 'Students', key: 'students', width: 12 },
+    { header: 'Hall Capacity', key: 'capacity', width: 14 },
+  ];
+  styleHeaderRow(wsDept.getRow(1));
+  deptWiseRows.forEach((r) => {
+    wsDept.addRow({
+      hall: r.hallNumber,
+      building: r.building || '',
+      department: r.department,
+      range: r.regNoRange,
+      students: r.studentCount,
+      capacity: r.hallCapacity,
+    });
+  });
 
+  // 3. Combined Hall Report Sheet
   const combinedRows = buildCombinedHallReportRows(plan);
-  const wsCombined = XLSX.utils.json_to_sheet(
-    combinedRows.map((r) => ({
-      'Examination Hall': r.hallNumber,
-      Department: r.department,
-      'Registration Number Range': r.regNoRange,
-      Students: r.studentCount,
-      'Hall Occupied': `${r.hallTotalAllocated} / ${r.hallCapacity}`,
-    }))
-  );
-  wsCombined['!cols'] = [{ wch: 18 }, { wch: 30 }, { wch: 26 }, { wch: 12 }, { wch: 16 }];
-  XLSX.utils.book_append_sheet(wb, wsCombined, 'Combined Hall Report');
+  const wsCombined = wb.addWorksheet('Combined Hall Report');
+  wsCombined.columns = [
+    { header: 'Examination Hall', key: 'hall', width: 18 },
+    { header: 'Department', key: 'department', width: 30 },
+    { header: 'Registration Number Range', key: 'range', width: 26 },
+    { header: 'Students', key: 'students', width: 12 },
+    { header: 'Hall Occupied', key: 'occupied', width: 16 },
+  ];
+  styleHeaderRow(wsCombined.getRow(1));
+  combinedRows.forEach((r) => {
+    wsCombined.addRow({
+      hall: r.hallNumber,
+      department: r.department,
+      range: r.regNoRange,
+      students: r.studentCount,
+      occupied: `${r.hallTotalAllocated} / ${r.hallCapacity}`,
+    });
+  });
 
+  // 4. Student Individual List Sheet
   const individualRows = buildIndividualStudentHallRows(plan);
-  const wsIndividual = XLSX.utils.json_to_sheet(
-    individualRows.map((r) => ({
-      'S.No.': r.sNo,
-      'Registration Number': r.regNo,
-      'Student Name': r.studentName,
-      Department: r.department,
-      'Examination Hall': r.hallNumber,
-      Seat: `S${r.seatNumber}`,
-    }))
-  );
-  wsIndividual['!cols'] = [{ wch: 8 }, { wch: 22 }, { wch: 28 }, { wch: 30 }, { wch: 18 }, { wch: 10 }];
-  XLSX.utils.book_append_sheet(wb, wsIndividual, 'Student Individual List');
+  const wsIndividual = wb.addWorksheet('Student Individual List');
+  wsIndividual.columns = [
+    { header: 'S.No.', key: 'sno', width: 8 },
+    { header: 'Registration Number', key: 'regNo', width: 22 },
+    { header: 'Student Name', key: 'studentName', width: 28 },
+    { header: 'Department', key: 'department', width: 30 },
+    { header: 'Examination Hall', key: 'hall', width: 18 },
+    { header: 'Seat', key: 'seat', width: 10 },
+  ];
+  styleHeaderRow(wsIndividual.getRow(1), 'FF0F172A');
+  individualRows.forEach((r) => {
+    wsIndividual.addRow({
+      sno: r.sNo,
+      regNo: r.regNo,
+      studentName: r.studentName,
+      department: r.department,
+      hall: r.hallNumber,
+      seat: `S${r.seatNumber}`,
+    });
+  });
 
-  XLSX.writeFile(wb, `${buildSafeFileStem(plan, meta)}.xlsx`);
+  return await wb.xlsx.writeBuffer();
+}
+
+export async function downloadHallAllocationExcel(plan, meta = {}) {
+  if (!plan) return;
+  const buffer = await buildHallAllocationExcelBuffer(plan, meta);
+  if (!buffer || typeof window === 'undefined' || typeof document === 'undefined') return;
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${buildSafeFileStem(plan, meta)}.xlsx`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

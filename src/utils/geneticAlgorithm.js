@@ -4,6 +4,7 @@ import {
   compareExamStudentOverlap,
   normalizeSchedulingPolicy,
   parseExamDate,
+  resolveCohortIdentity,
   resolveDepartmentIdentity,
   validateCompleteExamTimetable,
 } from './conflictEvaluator.js';
@@ -68,6 +69,13 @@ export function normalizeConstraintConfig(raw = {}) {
 
 function randomChoice(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function shortSessionToken(session = '') {
+  const s = String(session || '').trim().toUpperCase();
+  if (s.startsWith('FN')) return 'FN';
+  if (s.startsWith('AN')) return 'AN';
+  return s.split(/\s+/)[0] || 'SLOT';
 }
 
 function subjectsShareStudents(subA, subB, enrollmentMap) {
@@ -205,6 +213,7 @@ export function evaluateChromosome(
   let departmentSameDayViolations = 0;
   let departmentGapViolations = 0;
   let departmentIndependenceViolations = 0;
+  let sessionConsistencyViolations = 0;
 
   const geneFlags = chromosome.map(() => ({
     hasStudentClash: false,
@@ -214,6 +223,7 @@ export function evaluateChromosome(
     hasDepartmentDateViolation: false,
     hasDepartmentGapViolation: false,
     hasDepartmentIndependenceViolation: false,
+    hasSessionConsistencyViolation: false,
   }));
 
   const facultyDutyCount = new Map();
@@ -222,6 +232,7 @@ export function evaluateChromosome(
 
   const byDeptDate = new Map();
   const byDept = new Map();
+  const byCohort = new Map();
   const deptsByDate = new Map();
   const indicesByDate = new Map();
 
@@ -249,11 +260,20 @@ export function evaluateChromosome(
       }
     }
 
+    const cohort = resolveCohortIdentity(subject || exam || {}, departments, subjectsMap);
+    const shortSess = shortSessionToken(gene.session);
+    if (!byCohort.has(cohort.cohortKey)) {
+      byCohort.set(cohort.cohortKey, { indices: [], sessionCounts: new Map() });
+    }
+    const cohortBucket = byCohort.get(cohort.cohortKey);
+    cohortBucket.indices.push(i);
+    if (shortSess && shortSess !== 'SLOT') {
+      cohortBucket.sessionCounts.set(shortSess, (cohortBucket.sessionCounts.get(shortSess) || 0) + 1);
+    }
+
     const dayNum = toDayNumber(gene.date, dayCache);
     if (dayNum !== null) {
-      const deptKey = subject
-        ? resolveDepartmentIdentity(subject, departments, subjectsMap).key
-        : 'general';
+      const deptKey = cohort.departmentKey;
       const dateIso = gene.date;
       const ddKey = `${deptKey}::${dateIso}`;
       if (!byDeptDate.has(ddKey)) byDeptDate.set(ddKey, []);
@@ -353,6 +373,16 @@ export function evaluateChromosome(
     }
   }
 
+  // Hard Constraint 4 (Mandatory): Batch-wise session consistency (each department + batch uses exclusively FN or AN)
+  for (const { indices, sessionCounts } of byCohort.values()) {
+    if (sessionCounts.size > 1) {
+      sessionConsistencyViolations += 1;
+      for (const idx of indices) {
+        geneFlags[idx].hasSessionConsistencyViolation = true;
+      }
+    }
+  }
+
   if (constraintConfig.enforceMaxDuties) {
     for (const [facId, count] of facultyDutyCount.entries()) {
       const fac = facultyMap.get(facId);
@@ -380,7 +410,8 @@ export function evaluateChromosome(
     hallDoubleBookings +
     departmentSameDayViolations +
     departmentGapViolations +
-    departmentIndependenceViolations;
+    departmentIndependenceViolations +
+    sessionConsistencyViolations;
 
   const effectiveSameDayPenalty =
     !isSingleDay && constraintConfig.preventSameCohortDoubleExamPerDay
@@ -393,7 +424,10 @@ export function evaluateChromosome(
     sameDayCohortOverlaps * effectiveSameDayPenalty +
     (100 - utilizationRate) * constraintConfig.hallUtilizationWeight;
 
-  const fitness = Math.max(0, 1000 - hardPenalty - softPenalty);
+  const fitness =
+    totalHardViolations === 0
+      ? Math.max(500, 1000 - softPenalty)
+      : Math.max(0.1, Number((500 / (1 + hardPenalty / 250 + softPenalty / 1000)).toFixed(4)));
 
   return {
     fitness,
@@ -405,6 +439,7 @@ export function evaluateChromosome(
     departmentSameDayViolations,
     departmentGapViolations,
     departmentIndependenceViolations,
+    sessionConsistencyViolations,
     totalHardViolations,
     workloadStdDev,
     utilizationRate,
@@ -412,6 +447,67 @@ export function evaluateChromosome(
     softPenalty,
     geneFlags,
   };
+}
+
+function enforceCohortSessionConsistency(
+  chromosome,
+  cohortIndexGroups,
+  effectiveSessions = SESSIONS
+) {
+  if (!Array.isArray(chromosome) || chromosome.length === 0) return chromosome;
+  const allowedTokens = new Set(effectiveSessions.map((s) => shortSessionToken(s)));
+
+  // Precompute slot occupancy outside each cohort so we choose lowest-conflict session
+  for (const [, indices] of cohortIndexGroups.entries()) {
+    if (indices.length === 0) continue;
+    const sessionCounts = new Map();
+    const indexSet = new Set(indices);
+
+    let needsRepair = false;
+    for (const idx of indices) {
+      const tok = shortSessionToken(chromosome[idx]?.session);
+      if (tok && !allowedTokens.has(tok)) needsRepair = true;
+      sessionCounts.set(tok, (sessionCounts.get(tok) || 0) + 1);
+    }
+    if (sessionCounts.size <= 1 && !needsRepair) continue;
+
+    // Evaluate each session option in effectiveSessions by counting slot collisions with other cohorts
+    let bestSession = effectiveSessions[0];
+    let bestCollisionScore = Infinity;
+    let bestCount = -1;
+
+    for (const candSess of effectiveSessions) {
+      const candTok = shortSessionToken(candSess);
+      let collisions = 0;
+
+      for (const idx of indices) {
+        const g = chromosome[idx];
+        for (let otherIdx = 0; otherIdx < chromosome.length; otherIdx++) {
+          if (otherIdx === idx || indexSet.has(otherIdx)) continue;
+          const og = chromosome[otherIdx];
+          if (og.date !== g.date || shortSessionToken(og.session) !== candTok) continue;
+          if (og.hallId === g.hallId) collisions += 1;
+          if (og.invigilatorId === g.invigilatorId) collisions += 1;
+        }
+      }
+
+      const existingCount = sessionCounts.get(candTok) || 0;
+      if (
+        collisions < bestCollisionScore ||
+        (collisions === bestCollisionScore && existingCount > bestCount)
+      ) {
+        bestCollisionScore = collisions;
+        bestCount = existingCount;
+        bestSession = candSess;
+      }
+    }
+
+    for (const idx of indices) {
+      chromosome[idx].session = bestSession;
+    }
+  }
+
+  return chromosome;
 }
 
 export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, config = {}, options = {}) {
@@ -467,34 +563,53 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     targetStudents = students.filter((st) =>
       (st.enrolledSubjectIds || []).some((sid) => selectedIdSet.has(sid))
     );
-  } else if (config.scope === 'SELECTED' && config.selectedDepartments && config.selectedDepartments.length > 0) {
-    const deptSet = new Set(config.selectedDepartments);
-    targetSubjects = subjects.filter((s) => deptSet.has(s.department));
+  } else if (config.scope === 'SELECTED') {
+    const hasDeptFilter = Array.isArray(config.selectedDepartments) && config.selectedDepartments.length > 0;
+    const hasBatchFilter = Array.isArray(config.selectedBatches) && config.selectedBatches.length > 0;
+    const hasCourseFilter = Array.isArray(config.selectedCourses) && config.selectedCourses.length > 0;
+    const hasSectionFilter = Array.isArray(config.selectedSections) && config.selectedSections.length > 0;
 
-    if (config.selectedCourses && config.selectedCourses.length > 0) {
-      const courseSet = new Set(config.selectedCourses);
-      targetSubjects = targetSubjects.filter((s) => courseSet.has(s.code) || courseSet.has(s.name));
-    }
-    if (config.selectedSections && config.selectedSections.length > 0) {
-      const secSet = new Set(config.selectedSections);
-      targetSubjects = targetSubjects.filter((s) => secSet.has(s.section));
-    }
-    if (config.selectedBatches && config.selectedBatches.length > 0) {
-      const batchSet = new Set(config.selectedBatches);
-      targetSubjects = targetSubjects.filter((s) => batchSet.has(s.batch));
-    }
+    const deptSet = hasDeptFilter ? new Set(config.selectedDepartments) : null;
+    const batchSet = hasBatchFilter ? new Set(config.selectedBatches) : null;
+    const courseSet = hasCourseFilter ? new Set(config.selectedCourses) : null;
+    const secSet = hasSectionFilter ? new Set(config.selectedSections) : null;
+
+    targetSubjects = subjects.filter((s) => {
+      if (deptSet && !deptSet.has(s.department)) return false;
+      if (batchSet && !batchSet.has(s.batch)) return false;
+      if (courseSet && !courseSet.has(s.code) && !courseSet.has(s.name) && !courseSet.has(s.id)) return false;
+      if (secSet && !secSet.has(s.section)) return false;
+      return true;
+    });
 
     targetStudents = students.filter((st) => {
-      if (!deptSet.has(st.department)) return false;
-      if (config.selectedBatches && config.selectedBatches.length > 0 && !config.selectedBatches.includes(st.batch)) return false;
-      if (config.selectedSections && config.selectedSections.length > 0 && !config.selectedSections.includes(st.section)) return false;
+      if (deptSet && !deptSet.has(st.department)) return false;
+      if (batchSet && !batchSet.has(st.batch)) return false;
+      if (secSet && !secSet.has(st.section)) return false;
       return true;
     });
   }
 
   const targetSubjectIds = new Set(targetSubjects.map((s) => s.id));
-  const activeExams = exams.filter((e) => targetSubjectIds.has(e.subjectId));
-  const effectiveExams = activeExams.length > 0 ? activeExams : exams;
+  const examBySubjectId = new Map(exams.map((e) => [e.subjectId, e]));
+  const isScopedRun = config.scope === 'SELECTED' || config.scope === 'SINGLE_DAY';
+  let effectiveExams;
+  if (isScopedRun) {
+    if (targetSubjects.length === 0) {
+      throw new Error('No subjects match the selected department and academic batch scope.');
+    }
+    effectiveExams = targetSubjects.map(
+      (sub) =>
+        examBySubjectId.get(sub.id) || {
+          id: `exam-${sub.id}`,
+          subjectId: sub.id,
+          durationMinutes: 180,
+        }
+    );
+  } else {
+    const activeExams = exams.filter((e) => targetSubjectIds.has(e.subjectId));
+    effectiveExams = activeExams.length > 0 ? activeExams : exams;
+  }
 
   const examsMap = new Map(effectiveExams.map((e) => [e.id, e]));
   const subjectsMap = new Map(subjects.map((s) => [s.id, s]));
@@ -516,19 +631,29 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     isSingleDay
   );
 
-  // Pre-group exams by department for gap-compliant initialization
+  // Pre-group exams by department (spacing/gaps) and by (department, batch) cohort (session consistency)
   const examsByDept = new Map();
+  const cohortIndexGroups = new Map();
+  const cohortKeyByIndex = new Array(effectiveExams.length);
+
   effectiveExams.forEach((exam, idx) => {
     const sub = subjectsMap.get(exam.subjectId);
-    const deptKey = sub
-      ? resolveDepartmentIdentity(sub, departments, subjectsMap).key
-      : 'general';
+    const cohort = resolveCohortIdentity(sub || exam, departments, subjectsMap);
+    const deptKey = cohort.departmentKey;
     if (!examsByDept.has(deptKey)) examsByDept.set(deptKey, []);
     examsByDept.get(deptKey).push({ idx, exam });
+
+    if (!cohortIndexGroups.has(cohort.cohortKey)) cohortIndexGroups.set(cohort.cohortKey, []);
+    cohortIndexGroups.get(cohort.cohortKey).push(idx);
+    cohortKeyByIndex[idx] = cohort.cohortKey;
   });
 
   const createRandomChromosome = () => {
     const genes = new Array(effectiveExams.length);
+    const cohortSessionMap = new Map();
+    for (const cKey of cohortIndexGroups.keys()) {
+      cohortSessionMap.set(cKey, randomChoice(effectiveSessions));
+    }
 
     if (isSingleDay) {
       effectiveExams.forEach((exam, idx) => {
@@ -541,7 +666,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         genes[idx] = {
           examId: exam.id,
           date: effectiveDates[0],
-          session: randomChoice(effectiveSessions),
+          session: cohortSessionMap.get(cohortKeyByIndex[idx]) || randomChoice(effectiveSessions),
           hallId: chosenHall.id,
           invigilatorId: randomChoice(facultyPool).id,
         };
@@ -567,7 +692,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         genes[idx] = {
           examId: exam.id,
           date: exam.preferredDate || pickedDates[pos],
-          session: randomChoice(effectiveSessions),
+          session: cohortSessionMap.get(cohortKeyByIndex[idx]) || randomChoice(effectiveSessions),
           hallId: chosenHall.id,
           invigilatorId: randomChoice(facultyPool).id,
         };
@@ -637,6 +762,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       capacityViolations: bestInGen.eval.capacityViolations,
       departmentSameDayViolations: bestInGen.eval.departmentSameDayViolations,
       departmentGapViolations: bestInGen.eval.departmentGapViolations,
+      sessionConsistencyViolations: bestInGen.eval.sessionConsistencyViolations,
     });
 
     if (onProgress) {
@@ -653,6 +779,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         hallDoubleBookings: bestInGen.eval.hallDoubleBookings,
         departmentSameDayViolations: bestInGen.eval.departmentSameDayViolations,
         departmentGapViolations: bestInGen.eval.departmentGapViolations,
+        sessionConsistencyViolations: bestInGen.eval.sessionConsistencyViolations,
         sameDayCohortOverlaps: bestInGen.eval.sameDayCohortOverlaps,
       });
     }
@@ -692,12 +819,15 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         child = parentA.map((g) => ({ ...g }));
       }
 
+      // Preserve cohort session consistency after crossover
+      enforceCohortSessionConsistency(child, cohortIndexGroups, effectiveSessions);
+
+      // Gene-level mutation on date, hall, and invigilator (session remains cohort-locked)
       for (let i = 0; i < child.length; i++) {
         if (Math.random() < mutationRate) {
           const mutationType = Math.floor(Math.random() * 3);
-          if (mutationType === 0) {
+          if (mutationType === 0 && !isSingleDay) {
             child[i].date = randomChoice(effectiveDates);
-            child[i].session = randomChoice(effectiveSessions);
           } else if (mutationType === 1) {
             const ex = examsMap.get(child[i].examId);
             const sub = ex ? subjectsMap.get(ex.subjectId) : undefined;
@@ -709,10 +839,82 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         }
       }
 
+      // Cohort-level session mutation (evolves whole department+batch session cleanly without mixing)
+      if (effectiveSessions.length > 1) {
+        for (const indices of cohortIndexGroups.values()) {
+          if (indices.length > 0 && Math.random() < mutationRate * 0.5) {
+            const nextSession = randomChoice(effectiveSessions);
+            for (const idx of indices) {
+              child[idx].session = nextSession;
+            }
+          }
+        }
+      }
+
+      // Final repair invariant guard on child
+      enforceCohortSessionConsistency(child, cohortIndexGroups, effectiveSessions);
+
       nextPop.push(child);
     }
 
     population = nextPop;
+  }
+
+  // Final post-GA validation & lowest-conflict repair for batch session consistency
+  globalBestChromosome = globalBestChromosome.map((g) => ({ ...g }));
+  if (evaluateChromosome(
+    globalBestChromosome,
+    examsMap,
+    subjectsMap,
+    hallsMap,
+    facultyMap,
+    enrollmentMap,
+    constraintConfig,
+    { isSingleDay, departments, dayCache }
+  ).sessionConsistencyViolations > 0) {
+    enforceCohortSessionConsistency(globalBestChromosome, cohortIndexGroups, effectiveSessions);
+    // If unifying cohort session created any hall/faculty double booking, reassign free resource on that date+session
+    for (let idx = 0; idx < globalBestChromosome.length; idx++) {
+      const g = globalBestChromosome[idx];
+      const ex = examsMap.get(g.examId);
+      const sub = ex ? subjectsMap.get(ex.subjectId) : undefined;
+      const gTok = shortSessionToken(g.session);
+      const usedHalls = new Set();
+      const usedFac = new Set();
+      let hallBusy = false;
+      let facBusy = false;
+      for (let o = 0; o < globalBestChromosome.length; o++) {
+        if (o === idx) continue;
+        const og = globalBestChromosome[o];
+        if (og.date === g.date && shortSessionToken(og.session) === gTok) {
+          usedHalls.add(og.hallId);
+          usedFac.add(og.invigilatorId);
+          if (og.hallId === g.hallId) hallBusy = true;
+          if (og.invigilatorId === g.invigilatorId) facBusy = true;
+        }
+      }
+      if (hallBusy) {
+        const needed = Number(sub?.enrolledCount || 0);
+        const freeHall =
+          hallPool.find((h) => !usedHalls.has(h.id) && Number(h.capacity || 0) >= needed) ||
+          hallPool.find((h) => !usedHalls.has(h.id));
+        if (freeHall) g.hallId = freeHall.id;
+      }
+      if (facBusy) {
+        const freeFac = facultyPool.find((f) => !usedFac.has(f.id));
+        if (freeFac) g.invigilatorId = freeFac.id;
+      }
+    }
+    globalBestEval = evaluateChromosome(
+      globalBestChromosome,
+      examsMap,
+      subjectsMap,
+      hallsMap,
+      facultyMap,
+      enrollmentMap,
+      constraintConfig,
+      { isSingleDay, departments, dayCache }
+    );
   }
 
   const rawSchedule = globalBestChromosome
@@ -782,6 +984,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       departmentSameDayViolations: conflicts.departmentSameDayViolations,
       departmentGapViolations: conflicts.departmentGapViolations,
       departmentIndependenceViolations: conflicts.departmentIndependenceViolations,
+      sessionConsistencyViolations: conflicts.sessionConsistencyViolations,
       total: conflicts.totalHardViolations,
     },
     softMetrics: {
@@ -793,6 +996,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     },
     validationWarnings: validation.warnings,
     departmentTimelines: validation.departmentTimelines,
+    cohortSessionSummary: validation.batchSessionConsistency?.cohortSessions || [],
     constraintConfigUsed: constraintConfig,
   };
 

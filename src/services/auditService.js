@@ -2,16 +2,15 @@ import { doc, serverTimestamp, setDoc, updateDoc, deleteDoc } from 'firebase/fir
 import { auth, db } from '../firebase.js';
 import { sanitizeClientMetadata } from '../utils/auditLogs.js';
 import { handleFirestoreError, OperationType } from './persistenceService.js';
+import { getAuthHeaders } from './authHeaders.js';
 
 const API_BASE = '/api';
 
 async function adminRequest(endpoint, options = {}) {
+  const headers = await getAuthHeaders(options.headers);
   const res = await fetch(`${API_BASE}${endpoint}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
     ...options,
+    headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {

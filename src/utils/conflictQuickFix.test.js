@@ -349,3 +349,70 @@ test('buildBatchAutoResolvePlan resolves multiple cohort conflicts sequentially 
   assert.equal(plan.afterConflicts.totalHardViolations, 0);
   assert.ok(plan.changes[0].previousValues.date);
 });
+
+test('suggestQuickFixesForExam rejects session changes that mix FN/AN within the same department and batch', () => {
+  const schedule = [
+    {
+      examId: 'ex-1',
+      subjectId: 's1',
+      subjectCode: 'AIDS301',
+      subjectName: 'Applied Data Systems',
+      department: 'BCA (AI & DS)',
+      batch: '2024',
+      semester: 3,
+      enrolledCount: 58,
+      date: '2026-11-17',
+      session: 'FN (09:30 - 12:30)',
+      hallId: 'h1',
+      hallNumber: 'D-105',
+      hallCapacity: 120,
+      invigilatorId: 'f1',
+      invigilatorName: 'Prof. Deepika Iyer',
+    },
+    {
+      examId: 'ex-2',
+      subjectId: 's2',
+      subjectCode: 'AIDS302',
+      subjectName: 'Data Wrangling',
+      department: 'BCA (AI & DS)',
+      batch: '2024',
+      semester: 3,
+      enrolledCount: 56,
+      date: '2026-11-17',
+      session: 'FN (09:30 - 12:30)',
+      hallId: 'h2',
+      hallNumber: 'B-201',
+      hallCapacity: 100,
+      invigilatorId: 'f2',
+      invigilatorName: 'Dr. Arvind Krishnan',
+    },
+  ];
+
+  // Even with relaxed same-day policy and only 2026-11-17 in configured dates, Quick Fix must NOT pick 2026-11-17 AN because sibling ex-1 is FN
+  const suggestions = suggestQuickFixesForExam({
+    targetExam: schedule[1],
+    schedule,
+    subjects,
+    students: [],
+    halls,
+    faculty,
+    policy: { oneExamPerDeptPerDay: false, minGapDaysBetweenExams: 0 },
+    availableDates: ['2026-11-17'],
+    maxSuggestions: 4,
+  });
+
+  const best = suggestions[0];
+  assert.equal(best.isConflictFree, true);
+  assert.equal(best.hasSessionConsistencyViolation, false);
+  assert.equal(best.toShortSession, 'FN');
+  assert.notEqual(best.toDate, '2026-11-17');
+
+  const mixedOption = suggestions.find(
+    (s) => s.toDate === '2026-11-17' && s.toShortSession === 'AN'
+  );
+  if (mixedOption) {
+    assert.equal(mixedOption.hasSessionConsistencyViolation, true);
+    assert.equal(mixedOption.isConflictFree, false);
+  }
+});
+

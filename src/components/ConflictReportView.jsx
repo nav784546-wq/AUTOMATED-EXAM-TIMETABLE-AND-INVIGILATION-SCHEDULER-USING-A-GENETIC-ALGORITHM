@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, UserCheck, Save, Info } from 'lucide-react';
 import { PaginationBar } from './PaginationBar.jsx';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
+import { validateBatchSessionConsistency } from '../utils/conflictEvaluator.js';
 
 export const ConflictReportView = ({
   gaResult,
@@ -24,9 +25,20 @@ export const ConflictReportView = ({
         item.hasHallDoubleBooking ||
         item.hasDepartmentDateViolation ||
         item.hasDepartmentGapViolation ||
-        item.hasDepartmentIndependenceViolation
+        item.hasDepartmentIndependenceViolation ||
+        item.hasSessionConsistencyViolation
     );
   }, [gaResult.schedule]);
+
+  const cohortSessionSummary = useMemo(() => {
+    if (
+      Array.isArray(gaResult.conflicts?.cohortSessionSummary) &&
+      gaResult.conflicts.cohortSessionSummary.length > 0
+    ) {
+      return gaResult.conflicts.cohortSessionSummary;
+    }
+    return validateBatchSessionConsistency(gaResult.schedule || []).cohortSessions;
+  }, [gaResult.conflicts?.cohortSessionSummary, gaResult.schedule]);
 
   const displayedRows = showAllExams ? gaResult.schedule : conflictRows;
   const deptWarnings = Number(gaResult.conflicts?.departmentWarnings || 0);
@@ -49,6 +61,7 @@ export const ConflictReportView = ({
     if (item.hasInvigilatorConflict) labels.push('Invigilator Conflict');
     if (item.hasCapacityIssue) labels.push('Hall Capacity Exceeded');
     if (item.hasHallDoubleBooking) labels.push('Hall Double-Booking');
+    if (item.hasSessionConsistencyViolation) labels.push('Mixed Batch Session');
     if (item.hasDepartmentDateViolation) labels.push('Same-Day Dept Violation');
     if (item.hasDepartmentGapViolation) labels.push('Min-Gap Violation');
     if (item.hasDepartmentIndependenceViolation) labels.push('Multi-Dept Date Violation');
@@ -58,18 +71,27 @@ export const ConflictReportView = ({
   return (
     <div className="space-y-6">
       {/* Conflict Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           { label: 'Student Clashes', count: gaResult.conflicts.studentClashes || 0 },
           { label: 'Invigilator Conflicts', count: gaResult.conflicts.invigilatorConflicts || 0 },
           { label: 'Capacity Violations', count: gaResult.conflicts.capacityViolations || 0 },
           { label: 'Hall Double-Bookings', count: gaResult.conflicts.hallDoubleBookings || 0 },
+          {
+            label: 'Batch Session Consistency',
+            count: gaResult.conflicts.sessionConsistencyViolations || 0,
+            testId: 'batch-session-consistency-card',
+          },
           { label: 'Same-Day Dept Violations', count: gaResult.conflicts.departmentSameDayViolations || 0 },
           { label: 'Min-Gap Violations', count: gaResult.conflicts.departmentGapViolations || 0 },
         ].map((stat) => {
           const ok = stat.count === 0;
           return (
-            <div key={stat.label} className="bg-white border border-slate-200 rounded-xl p-5">
+            <div
+              key={stat.label}
+              data-testid={stat.testId}
+              className="bg-white border border-slate-200 rounded-xl p-5"
+            >
               <div className="text-xs font-medium text-slate-500 mb-1">{stat.label}</div>
               <div className="flex items-center justify-between">
                 <span className={`text-2xl font-bold font-mono tabular-nums ${ok ? 'text-slate-900' : 'text-red-700'}`}>
@@ -90,6 +112,64 @@ export const ConflictReportView = ({
         })}
       </div>
 
+      {cohortSessionSummary.length > 0 && (
+        <div
+          data-testid="cohort-session-consistency-panel"
+          className="bg-white border border-slate-200 rounded-xl p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Department &amp; Academic Batch Session Lock
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Each department and batch cohort uses a single consistent session (FN or AN) across all assigned subjects.
+              </p>
+            </div>
+            <span className="text-xs font-mono tabular-nums text-slate-500">
+              {cohortSessionSummary.length} cohort{cohortSessionSummary.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {cohortSessionSummary.map((cohort) => {
+              const badgeSession = cohort.isConsistent
+                ? cohort.consistentSession || cohort.sessions?.[0] || 'FN'
+                : 'Mixed';
+              return (
+                <div
+                  key={cohort.cohortKey}
+                  data-testid={`conflict-report-cohort-badge-${cohort.department}-${cohort.batchLabel}`}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+                    cohort.isConsistent
+                      ? 'bg-slate-50 border-slate-200 text-slate-800'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  {cohort.isConsistent ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+                  )}
+                  <span className="font-medium">
+                    {cohort.department}
+                    {cohort.batch ? ` · Batch ${cohort.batch}` : ''}
+                  </span>
+                  <span className="font-mono font-semibold text-[11px] px-1.5 py-0.5 rounded border border-slate-200 bg-white">
+                    {cohort.isConsistent
+                      ? badgeSession
+                      : `Mixed (${(cohort.sessions || []).join('/')})`}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {cohort.examCount} subj
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {validationWarnings.length > 0 && (
         <div
           data-testid="dept-date-validation-warnings"
@@ -97,7 +177,7 @@ export const ConflictReportView = ({
         >
           <div className="font-semibold flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 text-red-700 shrink-0" />
-            Department Date &amp; Gap Policy Violations ({validationWarnings.length})
+            Batch Session Consistency &amp; Date/Gap Violations ({validationWarnings.length})
           </div>
           {validationWarnings.map((warn, idx) => (
             <div key={idx} className="pl-5">

@@ -54,6 +54,7 @@ try {
           departmentSameDayViolations: evaluated.conflicts.departmentSameDayViolations,
           departmentGapViolations: evaluated.conflicts.departmentGapViolations,
           departmentIndependenceViolations: evaluated.conflicts.departmentIndependenceViolations,
+          sessionConsistencyViolations: evaluated.conflicts.sessionConsistencyViolations,
           total: evaluated.conflicts.totalHardViolations,
         },
         validationWarnings: evaluated.conflicts.validationWarnings,

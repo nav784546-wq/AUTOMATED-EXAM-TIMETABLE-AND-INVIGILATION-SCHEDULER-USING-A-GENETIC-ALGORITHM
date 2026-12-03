@@ -27,6 +27,7 @@ export const DashboardSummary = ({
   convergedAtGeneration = 0,
   executionTimeMs = 0,
   workloadStdDev = 0,
+  isFiltered = false,
 }) => {
   const allInvigilationsAssigned = pendingInvigilations === 0;
   const isConflictFree = totalHardViolations === 0;
@@ -95,25 +96,25 @@ export const DashboardSummary = ({
 
   const metadataItems = [
     {
-      label: 'Total Students',
+      label: isFiltered ? 'Students (Filtered)' : 'Total Students',
       value: totalStudents,
-      icon: <GraduationCap className="w-3.5 h-3.5 text-slate-500" />,
+      icon: <GraduationCap className="w-3.5 h-3.5 text-slate-600" />,
     },
     {
-      label: 'Active Departments',
+      label: 'Registered Departments',
       value: activeDepartments,
-      icon: <Building2 className="w-3.5 h-3.5 text-slate-500" />,
+      icon: <Building2 className="w-3.5 h-3.5 text-slate-600" />,
     },
     {
-      label: 'Total Faculty',
+      label: isFiltered ? 'Total Faculty (All Depts)' : 'Total Faculty',
       value: totalFaculty,
       sub: `σ ${workloadStdDev}`,
-      icon: <Users className="w-3.5 h-3.5 text-slate-500" />,
+      icon: <Users className="w-3.5 h-3.5 text-slate-600" />,
     },
     {
-      label: 'Available Classrooms',
+      label: isFiltered ? 'Available Classrooms (All Depts)' : 'Available Classrooms',
       value: `${availableClassrooms} / ${totalClassrooms}`,
-      icon: <DoorOpen className="w-3.5 h-3.5 text-slate-500" />,
+      icon: <DoorOpen className="w-3.5 h-3.5 text-slate-600" />,
     },
   ];
 
@@ -131,14 +132,14 @@ export const DashboardSummary = ({
             data-testid={`kpi-card-${card.id}`}
             className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col justify-between"
           >
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1.5">
+            <div className="flex items-center justify-between text-slate-600 text-xs font-medium mb-1.5">
               <span>{card.label}</span>
               {card.icon}
             </div>
             <div className={`text-2xl font-bold font-mono tabular-nums leading-tight ${card.tone}`}>
               {card.value}
             </div>
-            <div className="text-xs text-slate-500 mt-1 truncate">{card.subtext}</div>
+            <div className="text-xs text-slate-600 mt-1 truncate">{card.subtext}</div>
           </div>
         ))}
       </section>
@@ -152,12 +153,12 @@ export const DashboardSummary = ({
         {metadataItems.map((item) => (
           <div key={item.label} className="flex items-center gap-2 min-w-0">
             {item.icon}
-            <span className="text-slate-500">{item.label}:</span>
+            <span className="text-slate-600">{item.label}:</span>
             <span className="font-mono font-semibold text-slate-900 tabular-nums">
               {item.value}
             </span>
             {item.sub && (
-              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              <span className="font-mono text-[11px] text-slate-600 tabular-nums">
                 ({item.sub})
               </span>
             )}

@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_EXAM_DATES } from '../utils/seedData.js';
 import { persistenceService } from '../services/persistenceService.js';
 import { logSystemAuditEvent } from '../services/auditService.js';
-import { api } from '../services/api.js';
 import { recalculateScheduleConflicts } from '../utils/dataValidation.js';
 import {
   normalizeSchedulingPolicy,
+  resolveCohortIdentity,
   validateCompleteExamTimetable,
 } from '../utils/conflictEvaluator.js';
 import { validateSingleDaySelections } from '../utils/singleDaySelection.js';
@@ -30,6 +30,8 @@ export const EMPTY_CONFLICTS = {
   departmentSameDayViolations: 0,
   departmentGapViolations: 0,
   departmentIndependenceViolations: 0,
+  sessionConsistencyViolations: 0,
+  cohortSessionSummary: [],
   validationWarnings: [],
   departmentTimelines: {},
   totalHardViolations: 0,
@@ -139,7 +141,7 @@ export function useScheduleState({
     policyRef.current = activePolicy;
   }, [activePolicy]);
 
-  // Keep backend SQLite scheduling policy synchronized when policy sliders/toggles change
+  // Keep backend & Firestore scheduling policy synchronized when policy sliders/toggles change
   const lastSyncedPolicyJson = useRef('');
   useEffect(() => {
     const base = normalizeSchedulingPolicy(gaConfig.constraintConfig);
@@ -150,7 +152,9 @@ export function useScheduleState({
     }
     if (json !== lastSyncedPolicyJson.current) {
       lastSyncedPolicyJson.current = json;
-      api.updateSchedulingPolicy(base).catch(() => {});
+      persistenceService.saveSchedulingPolicy(base).catch((err) => {
+        console.warn('[Policy sync]', err?.message || err);
+      });
     }
   }, [gaConfig.constraintConfig]);
 
@@ -233,70 +237,22 @@ export function useScheduleState({
         conflicts: recalculated.conflicts,
         constraintReport: matchingRun?.constraintReport || data.latestSchedule.constraintReport || null,
       });
-      setTimetableConfirmed(false);
+      setTimetableConfirmed(Boolean(data.latestSchedule.isConfirmed));
       return;
     }
 
-    if (
-      (data.subjects || []).length > 0 &&
-      (data.halls || []).length > 0 &&
-      (data.faculty || []).length > 0
-    ) {
-      const initExams = data.subjects.map((s) => ({
-        id: `exam-${s.id}`,
-        subjectId: s.id,
-        durationMinutes: 180,
-      }));
-      const initConfig = {
-        ...hydratedGAConfig,
-        constraintConfig: {
-          ...DEFAULT_CONSTRAINT_CONFIG,
-          ...hydratedPolicy,
-        },
-      };
-      const { promise } = runGeneticAlgorithmAsync({
-        exams: initExams,
-        subjects: data.subjects,
-        halls: data.halls,
-        faculty: data.faculty,
-        students: data.students || [],
-        departments: deptsForEval,
-        config: initConfig,
-      });
-      const initialRes = await promise;
-      const recalculated = recalculateScheduleConflicts(
-        initialRes.schedule,
-        data.faculty || [],
-        {
-          subjects: data.subjects || [],
-          students: data.students || [],
-          halls: data.halls || [],
-          departments: deptsForEval,
-          policy: hydratedPolicy,
-        }
-      );
-      const saved = await persistenceService.saveGeneratedSchedule(
-        { ...initialRes, schedule: recalculated.schedule, conflicts: recalculated.conflicts },
-        'ALL',
-        { executionMode: initialRes.executionMode || 'WEB_WORKER', gaConfig: initConfig }
-      );
-      setGaResult({
-        ...initialRes,
-        schedule: recalculated.schedule,
-        conflicts: recalculated.conflicts,
-        scheduleId: saved.scheduleId,
-        scope: 'ALL',
-      });
-      setTimetableConfirmed(false);
-      if (saved.optimizationRun) {
-        setOptimizationRuns((prev) => [saved.optimizationRun, ...prev]);
-      }
-      setLatestConflictReport({
-        id: saved.reportId,
-        scheduleId: saved.scheduleId,
-        ...recalculated.conflicts,
-      });
-    }
+    setGaResult({
+      scheduleId: null,
+      schedule: [],
+      bestFitness: 0,
+      history: [],
+      conflicts: EMPTY_CONFLICTS,
+      constraintReport: null,
+      convergedAtGeneration: 0,
+      executionTimeMs: 0,
+      scope: 'ALL',
+    });
+    setTimetableConfirmed(false);
   }, []);
 
   const runSchedulerWithConfig = useCallback(
@@ -449,7 +405,7 @@ export function useScheduleState({
           executionTimeMs: Number(stored.executionTimeMs ?? run.executionTimeMs ?? 0),
           scope: restoredScope,
         });
-        setTimetableConfirmed(false);
+        setTimetableConfirmed(Boolean(stored.isConfirmed));
         showSuccess(`Restored timetable from optimization run ${run.id}.`);
         void logSystemAuditEvent({
           category: 'scheduling',
@@ -745,12 +701,103 @@ export function useScheduleState({
         policy: currentPolicy,
       });
 
-      const modifiedSchedule = applyUpdatesToSchedule(
+      const shortSessionToken = (sessionVal = '') => {
+        const clean = String(sessionVal || '').trim().toUpperCase();
+        if (clean.startsWith('FN')) return 'FN';
+        if (clean.startsWith('AN')) return 'AN';
+        return clean;
+      };
+
+      const subjectMap = new Map((subjects || []).filter((s) => s?.id).map((s) => [s.id, s]));
+      const targetCohort = resolveCohortIdentity(existingExam, resolvedDepartments, subjectMap);
+      const oldShortSession = shortSessionToken(existingExam.session);
+      const newShortSession = updates.session ? shortSessionToken(updates.session) : oldShortSession;
+      const syncBatchSession =
+        options?.syncBatchSession !== false &&
+        Boolean(updates.session) &&
+        Boolean(newShortSession) &&
+        newShortSession !== oldShortSession;
+
+      let workingSchedule = applyUpdatesToSchedule(
         currentState.schedule,
         [{ examId, ...updates }],
         halls,
         faculty
       );
+
+      const siblingPatches = [];
+      if (syncBatchSession) {
+        const sortedHalls = [...(halls || [])].sort(
+          (a, b) => Number(a.capacity || 0) - Number(b.capacity || 0)
+        );
+        for (const item of workingSchedule) {
+          if (item.examId === examId) continue;
+          const sibCohort = resolveCohortIdentity(item, resolvedDepartments, subjectMap);
+          if (sibCohort.cohortKey !== targetCohort.cohortKey) continue;
+          if (shortSessionToken(item.session) === newShortSession) continue;
+
+          const sibDate = item.date;
+          const newSession = updates.session;
+          let nextHallId = item.hallId || '';
+          let nextInvId = item.invigilatorId || item.facultyId || '';
+
+          const usedHallsInSlot = new Set(
+            workingSchedule
+              .filter(
+                (other) =>
+                  other.examId !== item.examId &&
+                  other.date === sibDate &&
+                  other.session === newSession &&
+                  other.hallId
+              )
+              .map((other) => other.hallId)
+          );
+          if (nextHallId && usedHallsInSlot.has(nextHallId)) {
+            const enrolled = Number(item.enrolledCount || 0);
+            const freeHall = sortedHalls.find(
+              (h) =>
+                h.available !== false &&
+                !usedHallsInSlot.has(h.id) &&
+                Number(h.capacity || 0) >= enrolled
+            );
+            if (freeHall) {
+              nextHallId = freeHall.id;
+            }
+          }
+
+          const usedFacInSlot = new Set(
+            workingSchedule
+              .filter(
+                (other) =>
+                  other.examId !== item.examId &&
+                  other.date === sibDate &&
+                  other.session === newSession
+              )
+              .map((other) => other.invigilatorId || other.facultyId)
+              .filter(Boolean)
+          );
+          if (nextInvId && usedFacInSlot.has(nextInvId)) {
+            const freeFac = (faculty || []).find(
+              (f) => f.available !== false && !usedFacInSlot.has(f.id)
+            );
+            if (freeFac) {
+              nextInvId = freeFac.id;
+            }
+          }
+
+          const sibPatch = {
+            examId: item.examId,
+            date: sibDate,
+            session: newSession,
+            hallId: nextHallId,
+            invigilatorId: nextInvId,
+          };
+          siblingPatches.push(sibPatch);
+          workingSchedule = applyUpdatesToSchedule(workingSchedule, [sibPatch], halls, faculty);
+        }
+      }
+
+      const modifiedSchedule = workingSchedule;
 
       const nextValidation = validateCompleteExamTimetable(modifiedSchedule, {
         departments: resolvedDepartments,
@@ -762,15 +809,18 @@ export function useScheduleState({
       });
 
       const deptViolationIds = new Set([
+        ...(nextValidation.batchSessionConsistency?.violatingExamIds || []),
         ...(nextValidation.oneExamPerDay?.violatingExamIds || []),
         ...(nextValidation.minimumExamGap?.violatingExamIds || []),
         ...(nextValidation.departmentIndependence?.violatingExamIds || []),
       ]);
       const prevDeptCount =
+        (prevValidation.conflicts?.sessionConsistencyViolations || 0) +
         (prevValidation.conflicts?.departmentSameDayViolations || 0) +
         (prevValidation.conflicts?.departmentGapViolations || 0) +
         (prevValidation.conflicts?.departmentIndependenceViolations || 0);
       const nextDeptCount =
+        (nextValidation.conflicts?.sessionConsistencyViolations || 0) +
         (nextValidation.conflicts?.departmentSameDayViolations || 0) +
         (nextValidation.conflicts?.departmentGapViolations || 0) +
         (nextValidation.conflicts?.departmentIndependenceViolations || 0);
@@ -780,6 +830,7 @@ export function useScheduleState({
 
       if (introducesDeptViolation && !allowOverride) {
         const allDeptViolations = [
+          ...(nextValidation.batchSessionConsistency?.violations || []),
           ...(nextValidation.oneExamPerDay?.violations || []),
           ...(nextValidation.minimumExamGap?.violations || []),
           ...(nextValidation.departmentIndependence?.violations || []),
@@ -804,14 +855,24 @@ export function useScheduleState({
       });
 
       try {
-        const res = await persistenceService.updateScheduleExamSlot(
-          currentState.scheduleId,
-          recalculated.schedule,
-          recalculated.conflicts,
-          examId,
-          updates,
-          { allowOverride, policy: currentPolicy }
-        );
+        const primaryPatch = { examId, ...updates };
+        const res =
+          siblingPatches.length > 0
+            ? await persistenceService.batchUpdateScheduleSlots(
+                currentState.scheduleId,
+                recalculated.schedule,
+                recalculated.conflicts,
+                [primaryPatch, ...siblingPatches],
+                { allowOverride, policy: currentPolicy }
+              )
+            : await persistenceService.updateScheduleExamSlot(
+                currentState.scheduleId,
+                recalculated.schedule,
+                recalculated.conflicts,
+                examId,
+                updates,
+                { allowOverride, policy: currentPolicy }
+              );
         const nextRawSched = res?.updatedSchedule || recalculated.schedule;
         const nextEval = recalculateScheduleConflicts(nextRawSched, faculty, {
           subjects,
@@ -852,6 +913,11 @@ export function useScheduleState({
               undoLabel: 'Undo Quick Fix',
               onUndo: () => undoQuickFixSnapshot(snapshot),
             }
+          );
+        } else if (siblingPatches.length > 0) {
+          const batchSuffix = targetCohort.rawBatch ? ` (Batch ${targetCohort.rawBatch})` : '';
+          showSuccess(
+            `Updated session to ${newShortSession} across all ${1 + siblingPatches.length} subjects in ${targetCohort.department}${batchSuffix}.`
           );
         } else if (allowOverride && introducesDeptViolation) {
           showSuccess('Exam slot updated with authorized department policy override.');
@@ -994,6 +1060,7 @@ export function useScheduleState({
           scheduleId: nextId,
           ...nextEval.conflicts,
         });
+        setTimetableConfirmed(false);
         showSuccess(`Invigilator reassigned to ${selectedFac.name} and saved.`);
         void logSystemAuditEvent({
           category: 'scheduling',
@@ -1075,25 +1142,21 @@ export function useScheduleState({
       }
 
       try {
-        await api
-          .saveSchedule({
-            scheduleId: currentState.scheduleId,
-            schedule: currentState.schedule,
-            history: currentState.history,
-            conflicts: validation.conflicts,
-            bestFitness: currentState.bestFitness,
-            convergedAtGeneration: currentState.convergedAtGeneration,
-            executionTimeMs: currentState.executionTimeMs,
-            scope: currentState.scope || 'ALL',
-            policy: currentPolicy,
-            strictValidation: true,
-            allowOverride: Boolean(allowOverride),
-          })
-          .catch((err) => {
-            if (String(err?.message || '').includes('Invalid Schedule')) {
-              throw err;
-            }
-          });
+        const finalized = await persistenceService.finalizeSchedule(currentState.scheduleId, {
+          schedule: currentState.schedule,
+          history: currentState.history,
+          conflicts: validation.conflicts,
+          bestFitness: currentState.bestFitness,
+          convergedAtGeneration: currentState.convergedAtGeneration,
+          executionTimeMs: currentState.executionTimeMs,
+          scope: currentState.scope || 'ALL',
+          policy: currentPolicy,
+          allowOverride: Boolean(allowOverride),
+        });
+        const resolvedScheduleId = finalized?.scheduleId || currentState.scheduleId;
+        if (resolvedScheduleId && resolvedScheduleId !== currentState.scheduleId) {
+          setGaResult((prev) => ({ ...prev, scheduleId: resolvedScheduleId }));
+        }
         setTimetableConfirmed(true);
         showSuccess(
           allowOverride && !validation.isValid
@@ -1109,7 +1172,7 @@ export function useScheduleState({
           actorEmail,
           actorUid,
           targetType: 'schedule',
-          targetId: currentState.scheduleId || '',
+          targetId: resolvedScheduleId || '',
           targetLabel: currentState.scope || 'ALL',
         });
         return true;

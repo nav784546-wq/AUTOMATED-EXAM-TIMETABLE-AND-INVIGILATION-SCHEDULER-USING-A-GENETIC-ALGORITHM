@@ -61,7 +61,7 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "code", "name", "department", "semester", "enrolledCount", "createdBy", "updatedBy"]
+      "required": ["id", "code", "name", "department", "batch", "semester", "enrolledCount", "createdBy", "updatedBy"]
     },
     "Hall": {
       "title": "Hall",
@@ -151,6 +151,7 @@
         "convergedAtGeneration": { "type": "integer" },
         "executionTimeMs": { "type": "number" },
         "scope": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "isConfirmed": { "type": "boolean" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -308,6 +309,18 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "category", "action", "summary", "outcome", "actorUid", "createdBy"]
+    },
+    "SystemSetting": {
+      "title": "SystemSetting",
+      "description": "Persisted scheduler configuration or policy setting document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payload": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "payload", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -378,6 +391,10 @@
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/SystemAuditLog" },
       "description": "Append-only system audit logs visible to Super Administrators."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SystemSetting" },
+      "description": "Persisted GA hyperparameters and exam scheduling policy."
     }
   }
 }

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
-import * as XLSX from 'xlsx';
 import {
   TIMETABLE_EXCEL_COLUMNS,
   exportDepartmentTimetableToExcel,
@@ -13,6 +12,8 @@ import {
   validateTimetableExportData,
 } from './excelTimetableExport.js';
 import { buildTimetableCSV } from './exportReport.js';
+import { buildHallAllocationExcelBuffer } from './exportHallAllocation.js';
+import { EXAM_SESSIONS, formatShortDisplayDate, hasExamConflict } from './scheduleHelpers.js';
 
 test('parseScheduleDate handles strings, JS Date, Firebase Timestamps, and avoids UTC shift', () => {
   assert.equal(formatExcelDateDDMMYYYY('2026-05-25'), '25-05-2026');
@@ -183,14 +184,10 @@ test('generateTimetableExcelBuffer builds formatted B.COM sheet sorted chronolog
     assert.equal(row.getCell(9).value, exp.time);
   });
 
-  // Also verify SheetJS (XLSX) reads the formatted DD-MM-YYYY strings cleanly
-  const xlsxWb = XLSX.read(buffer, { type: 'buffer', cellDates: false });
-  const sheet = xlsxWb.Sheets['B.COM'];
-  assert.equal(sheet['G6'].w, '24-04-2026');
-  assert.equal(sheet['G7'].w, '23-05-2026');
-  assert.equal(sheet['G8'].w, '25-05-2026');
-  assert.equal(sheet['G9'].w, '26-05-2026');
-  assert.equal(sheet['G10'].w, '27-05-2026');
+  assert.deepEqual(
+    [6, 7, 8, 9, 10].map((r) => formatExcelDateDDMMYYYY(ws.getRow(r).getCell(7).value)),
+    ['24-04-2026', '23-05-2026', '25-05-2026', '26-05-2026', '27-05-2026']
+  );
 });
 
 test('export ALL departments creates Consolidated Timetable + separate department worksheets without duplicates', async () => {
@@ -421,5 +418,46 @@ test('exportDepartmentTimetableToExcel prevents corrupted file generation when a
       ),
     /Cannot generate Excel timetable: 1 scheduled exam\(s\) lack a valid examination date/
   );
+});
+
+test('buildHallAllocationExcelBuffer creates 4 ExcelJS worksheets and scheduleHelpers formats dates/conflicts cleanly', async () => {
+  assert.equal(EXAM_SESSIONS.length, 2);
+  assert.equal(formatShortDisplayDate('2026-11-16'), '16-11-2026');
+  assert.equal(hasExamConflict({ hasStudentClash: false }), false);
+  assert.equal(hasExamConflict({ hasDepartmentGapViolation: true }), true);
+
+  const buffer = await buildHallAllocationExcelBuffer({
+    examDate: '2026-11-16',
+    session: 'FN',
+    selectedDepartments: ['CSE'],
+    targetMode: 'PERCENT_50',
+    totalStudents: 2,
+    totalAllocated: 2,
+    hallsRequired: 1,
+    remainingAvailableCapacity: 58,
+    hallSummaries: [
+      {
+        hallId: 'h1',
+        hallNumber: 'H-101',
+        building: 'Main Block',
+        capacity: 60,
+        allocated: 2,
+        remainingCapacity: 58,
+        departmentBreakdown: [{ department: 'CSE', count: 2, regNoRange: 'CS01 - CS02' }],
+      },
+    ],
+    allocations: [
+      { sNo: 1, regNo: 'CS01', studentName: 'Alice', department: 'CSE', hallNumber: 'H-101', seatNumber: 1 },
+      { sNo: 2, regNo: 'CS02', studentName: 'Bob', department: 'CSE', hallNumber: 'H-101', seatNumber: 2 },
+    ],
+  });
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buffer);
+  assert.deepEqual(
+    wb.worksheets.map((ws) => ws.name),
+    ['Summary', 'Dept-Wise Allocation', 'Combined Hall Report', 'Student Individual List']
+  );
+  assert.equal(wb.getWorksheet('Student Individual List').getRow(2).getCell(2).value, 'CS01');
 });
 

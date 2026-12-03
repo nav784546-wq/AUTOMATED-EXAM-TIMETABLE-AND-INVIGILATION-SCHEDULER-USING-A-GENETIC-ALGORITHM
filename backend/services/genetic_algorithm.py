@@ -5,7 +5,9 @@ from typing import Any, Dict, List, Optional
 from backend.services.exam_date_validation import (
     normalize_scheduling_policy,
     parse_exam_date,
+    resolve_cohort_identity,
     resolve_department_identity,
+    short_session_label,
     validate_complete_exam_timetable,
 )
 
@@ -218,6 +220,7 @@ def evaluate_chromosome(
     same_day_ids = set(val_report['oneExamPerDay']['violatingExamIds'])
     gap_ids = set(val_report['minimumExamGap']['violatingExamIds'])
     indep_ids = set(val_report['departmentIndependence']['violatingExamIds'])
+    sess_cons_ids = set(val_report['batchSessionConsistency']['violatingExamIds'])
     warning_ids = set(val_report['studentConflicts']['warningExamIds'])
 
     for gene in chromosome:
@@ -226,10 +229,12 @@ def evaluate_chromosome(
         gene['hasDepartmentDateViolation'] = eid in same_day_ids
         gene['hasDepartmentGapViolation'] = eid in gap_ids
         gene['hasDepartmentIndependenceViolation'] = eid in indep_ids
+        gene['hasSessionConsistencyViolation'] = eid in sess_cons_ids
         gene['hasDepartmentWarning'] = (eid in warning_ids) and not gene['hasStudentClash']
 
     dept_policy_violations = (
-        val_report['counts']['departmentSameDayViolations']
+        val_report['counts']['sessionConsistencyViolations']
+        + val_report['counts']['departmentSameDayViolations']
         + val_report['counts']['departmentGapViolations']
         + val_report['counts']['departmentIndependenceViolations']
     )
@@ -239,6 +244,54 @@ def evaluate_chromosome(
 
     fitness = 100.0 / (1.0 + total_hard * 25.0 + soft_violations * 2.5)
     return fitness, total_hard, soft_violations
+
+
+def _enforce_cohort_session_consistency(
+    chromosome: List[Dict[str, Any]],
+    cohort_index_groups: Dict[str, List[int]],
+    effective_sessions: List[str],
+) -> None:
+    if not chromosome or not effective_sessions:
+        return
+    allowed_tokens = {short_session_label(s) for s in effective_sessions}
+    for indices in cohort_index_groups.values():
+        if not indices:
+            continue
+        session_counts: Dict[str, int] = {}
+        index_set = set(indices)
+        needs_repair = False
+        for idx in indices:
+            tok = short_session_label(chromosome[idx].get('session'))
+            if tok and tok not in allowed_tokens:
+                needs_repair = True
+            session_counts[tok] = session_counts.get(tok, 0) + 1
+        if len(session_counts) <= 1 and not needs_repair:
+            continue
+
+        best_session = effective_sessions[0]
+        best_collisions = 10**9
+        best_count = -1
+        for cand_sess in effective_sessions:
+            cand_tok = short_session_label(cand_sess)
+            collisions = 0
+            for idx in indices:
+                g = chromosome[idx]
+                for o_idx, og in enumerate(chromosome):
+                    if o_idx in index_set:
+                        continue
+                    if og.get('date') == g.get('date') and short_session_label(og.get('session')) == cand_tok:
+                        if og.get('hallId') == g.get('hallId'):
+                            collisions += 1
+                        if og.get('facultyId') == g.get('facultyId'):
+                            collisions += 1
+            existing_cnt = session_counts.get(cand_tok, 0)
+            if collisions < best_collisions or (collisions == best_collisions and existing_cnt > best_count):
+                best_collisions = collisions
+                best_count = existing_cnt
+                best_session = cand_sess
+
+        for idx in indices:
+            chromosome[idx]['session'] = best_session
 
 
 def run_genetic_algorithm(
@@ -293,16 +346,27 @@ def run_genetic_algorithm(
     if not is_single_day and pol['minGapDaysBetweenExams'] > 0:
         min_day_diff = max(min_day_diff, pol['minGapDaysBetweenExams'] + 1)
 
-    # Group exams by canonical department for smart spaced initialization
+    # Group exams by canonical department (spacing) and (department, batch) cohort (session consistency)
     exams_by_dept: Dict[str, List[Dict[str, Any]]] = {}
-    for ex in exams:
+    cohort_index_groups: Dict[str, List[int]] = {}
+    cohort_key_by_exam_id: Dict[str, str] = {}
+    for idx, ex in enumerate(exams):
         sub = subjects_map.get(ex.get('subjectId'), {})
-        canon, _ = resolve_department_identity(
-            {'subjectId': ex.get('subjectId'), 'department': sub.get('department'), 'departmentId': sub.get('departmentId')},
+        cohort = resolve_cohort_identity(
+            {
+                'subjectId': ex.get('subjectId'),
+                'department': sub.get('department'),
+                'departmentId': sub.get('departmentId'),
+                'batch': sub.get('batch'),
+            },
             departments,
             subjects_map,
         )
+        canon = cohort['departmentKey']
+        ckey = cohort['cohortKey']
         exams_by_dept.setdefault(canon, []).append(ex)
+        cohort_index_groups.setdefault(ckey, []).append(idx)
+        cohort_key_by_exam_id[ex['id']] = ckey
 
     def create_random_chromosome():
         date_by_exam_id: Dict[str, str] = {}
@@ -320,6 +384,8 @@ def run_genetic_algorithm(
                 for ex, dt_str in zip(dept_exams, picked):
                     date_by_exam_id[ex['id']] = dt_str
 
+        cohort_sessions = {ckey: random.choice(effective_sessions) for ckey in cohort_index_groups}
+
         chromo = []
         for ex in exams:
             sub = subjects_map.get(ex.get('subjectId'), {})
@@ -327,12 +393,13 @@ def run_genetic_algorithm(
             hall = random.choice(suitable_halls) if suitable_halls else random.choice(active_halls)
             other_fac = [f for f in active_faculty if f.get('department') != sub.get('department')]
             fac = random.choice(other_fac) if other_fac else random.choice(active_faculty)
+            ckey = cohort_key_by_exam_id.get(ex['id'], 'general::__unbatched__')
 
             chromo.append({
                 'examId': ex['id'],
                 'subjectId': ex['subjectId'],
                 'date': date_by_exam_id.get(ex['id'], random.choice(effective_dates)),
-                'session': random.choice(effective_sessions),
+                'session': cohort_sessions.get(ckey, random.choice(effective_sessions)),
                 'hallId': hall['id'],
                 'facultyId': fac['id'],
             })
@@ -396,31 +463,76 @@ def run_genetic_algorithm(
             else:
                 child = [dict(g) for g in c1]
 
+            # Repair mixed cohort sessions after crossover
+            _enforce_cohort_session_consistency(child, cohort_index_groups, effective_sessions)
+
+            # Mutate date, hall, and faculty (session remains cohort-locked)
             for gene in child:
                 if random.random() < mutation_rate:
                     if not is_single_day:
                         gene['date'] = random.choice(effective_dates)
-                    gene['session'] = random.choice(effective_sessions)
                     sub = subjects_map.get(gene['subjectId'], {})
                     suitable_halls = [h for h in active_halls if int(h.get('capacity', 0)) >= int(sub.get('enrolledCount', 0))]
                     hall = random.choice(suitable_halls) if suitable_halls else random.choice(active_halls)
                     gene['hallId'] = hall['id']
                     gene['facultyId'] = random.choice(active_faculty)['id']
 
+            # Cohort-level session mutation
+            if len(effective_sessions) > 1:
+                for indices in cohort_index_groups.values():
+                    if indices and random.random() < mutation_rate * 0.5:
+                        next_sess = random.choice(effective_sessions)
+                        for idx in indices:
+                            child[idx]['session'] = next_sess
+
+            _enforce_cohort_session_consistency(child, cohort_index_groups, effective_sessions)
             new_pop.append(child)
 
         population = new_pop
 
-    evaluate_chromosome(
-        best_chromosome,
-        subjects_map,
-        halls_map,
-        faculty_map,
-        departments=departments,
-        students=students,
-        policy=pol,
-        is_single_day=is_single_day,
-    )
+    if best_chromosome is not None:
+        _enforce_cohort_session_consistency(best_chromosome, cohort_index_groups, effective_sessions)
+        # Reassign conflicting hall/faculty if final session repair caused any same-slot overlap
+        for idx, g in enumerate(best_chromosome):
+            sub = subjects_map.get(g['subjectId'], {})
+            g_tok = short_session_label(g.get('session'))
+            used_halls = set()
+            used_fac = set()
+            hall_busy = False
+            fac_busy = False
+            for o_idx, og in enumerate(best_chromosome):
+                if o_idx == idx:
+                    continue
+                if og.get('date') == g.get('date') and short_session_label(og.get('session')) == g_tok:
+                    used_halls.add(og.get('hallId'))
+                    used_fac.add(og.get('facultyId'))
+                    if og.get('hallId') == g.get('hallId'):
+                        hall_busy = True
+                    if og.get('facultyId') == g.get('facultyId'):
+                        fac_busy = True
+            if hall_busy:
+                enrolled = int(sub.get('enrolledCount', 0))
+                free_hall = next(
+                    (h for h in active_halls if h['id'] not in used_halls and int(h.get('capacity', 0)) >= enrolled),
+                    next((h for h in active_halls if h['id'] not in used_halls), None),
+                )
+                if free_hall:
+                    g['hallId'] = free_hall['id']
+            if fac_busy:
+                free_fac = next((f for f in active_faculty if f['id'] not in used_fac), None)
+                if free_fac:
+                    g['facultyId'] = free_fac['id']
+
+        best_fitness, best_hard_conflicts, best_soft_violations = evaluate_chromosome(
+            best_chromosome,
+            subjects_map,
+            halls_map,
+            faculty_map,
+            departments=departments,
+            students=students,
+            policy=pol,
+            is_single_day=is_single_day,
+        )
 
     schedule_details = []
     for g in best_chromosome:
@@ -457,6 +569,7 @@ def run_genetic_algorithm(
             'hasDepartmentDateViolation': g.get('hasDepartmentDateViolation', False),
             'hasDepartmentGapViolation': g.get('hasDepartmentGapViolation', False),
             'hasDepartmentIndependenceViolation': g.get('hasDepartmentIndependenceViolation', False),
+            'hasSessionConsistencyViolation': g.get('hasSessionConsistencyViolation', False),
         })
 
     return {

@@ -39,15 +39,43 @@ def init_db():
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS subjects (
         id TEXT PRIMARY KEY,
-        code TEXT UNIQUE NOT NULL,
+        code TEXT NOT NULL,
         name TEXT NOT NULL,
         department TEXT NOT NULL,
         batch TEXT NOT NULL,
         section TEXT NOT NULL,
         semester INTEGER NOT NULL,
-        enrolled_count INTEGER NOT NULL
+        enrolled_count INTEGER NOT NULL,
+        UNIQUE(department, batch, code)
     )
     ''')
+
+    # Migrate legacy subjects table that enforced global code uniqueness
+    sub_sql_row = cursor.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='subjects'"
+    ).fetchone()
+    sub_sql = (sub_sql_row['sql'] or '') if sub_sql_row else ''
+    if 'code TEXT UNIQUE' in sub_sql or 'UNIQUE(department, batch, code)' not in sub_sql:
+        cursor.execute('''
+        CREATE TABLE IF NOT EXISTS subjects_migrated (
+            id TEXT PRIMARY KEY,
+            code TEXT NOT NULL,
+            name TEXT NOT NULL,
+            department TEXT NOT NULL,
+            batch TEXT NOT NULL,
+            section TEXT NOT NULL,
+            semester INTEGER NOT NULL,
+            enrolled_count INTEGER NOT NULL,
+            UNIQUE(department, batch, code)
+        )
+        ''')
+        cursor.execute('''
+        INSERT OR IGNORE INTO subjects_migrated (id, code, name, department, batch, section, semester, enrolled_count)
+        SELECT id, code, name, department, COALESCE(NULLIF(TRIM(batch), ''), '2024'), section, semester, enrolled_count
+        FROM subjects
+        ''')
+        cursor.execute('DROP TABLE subjects')
+        cursor.execute('ALTER TABLE subjects_migrated RENAME TO subjects')
 
     cursor.execute('''
     CREATE TABLE IF NOT EXISTS halls (
@@ -109,7 +137,8 @@ def init_db():
         conflicts_json TEXT DEFAULT '{}',
         converged_at_generation INTEGER DEFAULT 0,
         execution_time_ms REAL DEFAULT 0,
-        scope TEXT DEFAULT 'ALL'
+        scope TEXT DEFAULT 'ALL',
+        is_confirmed INTEGER DEFAULT 0
     )
     ''')
 
@@ -295,6 +324,7 @@ def init_db():
         ('converged_at_generation', 'INTEGER DEFAULT 0'),
         ('execution_time_ms', 'REAL DEFAULT 0'),
         ('scope', "TEXT DEFAULT 'ALL'"),
+        ('is_confirmed', 'INTEGER DEFAULT 0'),
     ]:
         if col_name not in existing_cols:
             cursor.execute(f'ALTER TABLE schedules ADD COLUMN {col_name} {col_def}')

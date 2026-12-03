@@ -18,6 +18,7 @@ import {
   shouldSuppressResetError,
   validateEmailInput,
 } from '../utils/authErrors.js';
+import { getAuthHeaders } from './authHeaders.js';
 
 const googleProvider = new GoogleAuthProvider();
 
@@ -197,9 +198,10 @@ export async function syncAdminIdentity(email, firebaseUid, role = 'admin') {
   const cleanUid = String(firebaseUid || '').trim();
   if (!cleanEmail || !cleanUid) return null;
   try {
+    const headers = await getAuthHeaders();
     const res = await fetch('/api/auth/admin-identity/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         email: cleanEmail,
         firebaseUid: cleanUid,

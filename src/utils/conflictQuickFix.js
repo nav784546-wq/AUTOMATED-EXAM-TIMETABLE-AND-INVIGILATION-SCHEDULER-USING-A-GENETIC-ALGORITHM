@@ -9,6 +9,7 @@ import {
   compareExamStudentOverlap,
   evaluateScheduleConflicts,
   normalizeSchedulingPolicy,
+  resolveCohortIdentity,
   validateDepartmentIndependence,
   validateMinimumExamGap,
   validateOneExamPerDepartmentPerDay,
@@ -72,6 +73,19 @@ export function suggestQuickFixesForExam({
   ).sort((a, b) => a.localeCompare(b));
 
   const otherExams = schedule.filter((item) => item.examId !== targetExam.examId);
+  const targetCohort = resolveCohortIdentity(targetExam, departments, subjectMap);
+  const siblingShortSessions = Array.from(
+    new Set(
+      otherExams
+        .filter(
+          (peer) =>
+            resolveCohortIdentity(peer, departments, subjectMap).cohortKey ===
+            targetCohort.cohortKey
+        )
+        .map((peer) => getShortSessionLabel(peer.session))
+        .filter((s) => s && s !== 'SLOT')
+    )
+  );
 
   // Track baseline faculty duty counts across other exams for fair workload balancing
   const baseDutyCounts = new Map();
@@ -137,6 +151,11 @@ export function suggestQuickFixesForExam({
         subjects,
         policy: pol,
       });
+
+      const candShortSession = getShortSessionLabel(session);
+      const hasSessionConsistencyViolation = siblingShortSessions.some(
+        (s) => s !== candShortSession
+      );
 
       const targetId = targetExam.examId;
       const hasDeptSameDayViolation = onePerDayRes.violatingExamIds.includes(targetId);
@@ -216,6 +235,7 @@ export function suggestQuickFixesForExam({
       // 4. Compute disruption score (lower = better)
       const hardPenalty =
         cohortClashCount * 10000 +
+        (hasSessionConsistencyViolation ? 10000 : 0) +
         deptPolicyViolations * 10000 +
         (hasHallIssue ? 5000 : 0) +
         (hasInvigilatorIssue ? 5000 : 0);
@@ -231,6 +251,7 @@ export function suggestQuickFixesForExam({
       const disruptionScore = hardPenalty + softPenalty;
       const isConflictFree =
         cohortClashCount === 0 &&
+        !hasSessionConsistencyViolation &&
         deptPolicyViolations === 0 &&
         !hasHallIssue &&
         !hasInvigilatorIssue;
@@ -264,7 +285,9 @@ export function suggestQuickFixesForExam({
         reasons.push('No free invigilator available in this slot');
       }
 
-      if (hasDeptSameDayViolation) {
+      if (hasSessionConsistencyViolation) {
+        reasons.push('Mixes FN/AN session within the same department and batch');
+      } else if (hasDeptSameDayViolation) {
         reasons.push(`Violates 1-exam-per-day rule in ${targetExam.department || 'department'}`);
       } else if (hasDeptGapViolation) {
         reasons.push(
@@ -311,6 +334,7 @@ export function suggestQuickFixesForExam({
         invigilatorName: chosenFac.name,
         invigilatorChanged,
         cohortClashCount,
+        hasSessionConsistencyViolation,
         hasDeptSameDayViolation,
         hasDeptGapViolation,
         hasDeptIndependenceViolation,
@@ -455,7 +479,8 @@ export function buildBatchAutoResolvePlan({
         item.hasCapacityIssue ||
         item.hasDepartmentDateViolation ||
         item.hasDepartmentGapViolation ||
-        item.hasDepartmentIndependenceViolation
+        item.hasDepartmentIndependenceViolation ||
+        item.hasSessionConsistencyViolation
       );
     });
 

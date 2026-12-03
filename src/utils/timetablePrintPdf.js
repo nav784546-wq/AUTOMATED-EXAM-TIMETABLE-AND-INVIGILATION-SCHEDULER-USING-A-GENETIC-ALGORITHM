@@ -46,9 +46,22 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
   const normalized = [];
   let invalidDateCount = 0;
 
+  const deptFilter = String(options?.departmentFilter || '').trim();
+  const batchFilter = String(options?.academicBatch || '').trim();
+
   for (let idx = 0; idx < list.length; idx++) {
     const item = list[idx];
     if (!isExportableRow(item)) continue;
+
+    const rawDeptValue = String(item.department || 'General').trim() || 'General';
+    const rawBatchValue = String(item.batch || item.academicYear || '').trim();
+
+    if (deptFilter && deptFilter.toUpperCase() !== 'ALL') {
+      if (rawDeptValue.toLowerCase() !== deptFilter.toLowerCase()) continue;
+    }
+    if (batchFilter && batchFilter.toUpperCase() !== 'ALL') {
+      if (!rawBatchValue || rawBatchValue.toLowerCase() !== batchFilter.toLowerCase()) continue;
+    }
 
     const rawDate = extractRawScheduleDate(item);
     const parsedDate = parseScheduleDate(rawDate);
@@ -58,10 +71,10 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
     }
 
     const { sessionCode, examTime, sessionRank } = extractSessionDetails(item.session, item);
-    const department = String(item.department || 'General').trim() || 'General';
+    const department = rawDeptValue;
     const subjectCode = String(item.subjectCode || '').trim();
     const subjectName = String(item.subjectName || item.subject || subjectCode || 'Untitled Course').trim();
-    const batch = String(item.batch || item.academicYear || '').trim();
+    const batch = rawBatchValue;
     const section = String(item.section || '').trim();
     const hallNumber = String(item.hallNumber || '').trim();
     const invigilatorName = String(item.invigilatorName || '').trim();
@@ -75,7 +88,8 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
         item.hasHallDoubleBooking ||
         item.hasDepartmentDateViolation ||
         item.hasDepartmentGapViolation ||
-        item.hasDepartmentIndependenceViolation
+        item.hasDepartmentIndependenceViolation ||
+        item.hasSessionConsistencyViolation
     );
 
     normalized.push({
@@ -127,13 +141,32 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
 
   const departmentGroups = Array.from(deptMap.entries())
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([department, items]) => ({
-      department,
-      rows: items.map((item, idx) => ({
-        ...item,
-        sNo: idx + 1,
-      })),
-    }));
+    .map(([department, items]) => {
+      const batchMap = new Map();
+      for (const item of items) {
+        const bKey = item.rawBatch || 'Unassigned';
+        if (!batchMap.has(bKey)) batchMap.set(bKey, []);
+        batchMap.get(bKey).push(item);
+      }
+      const batchSections = Array.from(batchMap.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([batchName, bItems]) => ({
+          batch: batchName,
+          rows: bItems.map((item, bIdx) => ({
+            ...item,
+            sNo: bIdx + 1,
+          })),
+        }));
+
+      return {
+        department,
+        rows: items.map((item, idx) => ({
+          ...item,
+          sNo: idx + 1,
+        })),
+        batchSections,
+      };
+    });
 
   const uniqueDates = Array.from(new Set(rows.map((r) => r.dateIso))).sort();
   const dateRangeLabel =
@@ -215,17 +248,24 @@ export function getPrintableColumns({
   return cols;
 }
 
-function buildSafePdfFilename(summary, layoutMode, departmentFilter) {
+function buildSafePdfFilename(summary, layoutMode, departmentFilter, academicBatch) {
   const today = formatExcelDateDDMMYYYY(new Date()) || 'timetable';
+  const batchSlug =
+    academicBatch && academicBatch !== 'ALL'
+      ? `_batch_${String(academicBatch)
+          .replace(/[^a-zA-Z0-9]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .toLowerCase()}`
+      : '';
   if (departmentFilter && departmentFilter !== 'ALL') {
     const slug = String(departmentFilter)
       .replace(/[^a-zA-Z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '')
       .toLowerCase();
-    return `exam_timetable_${slug || 'dept'}_${today}.pdf`;
+    return `exam_timetable_${slug || 'dept'}${batchSlug}_${today}.pdf`;
   }
   const modeSlug = layoutMode === 'department' ? 'department_wise' : 'chronological';
-  return `exam_timetable_${modeSlug}_${today}.pdf`;
+  return `exam_timetable_${modeSlug}${batchSlug}_${today}.pdf`;
 }
 
 /**
@@ -369,8 +409,29 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
         cursorY
       );
 
-      const endY = renderTable(group.rows, columns, cursorY + 6);
-      cursorY = endY + 20;
+      if (Array.isArray(group.batchSections) && group.batchSections.length > 1) {
+        cursorY += 14;
+        group.batchSections.forEach((bSec) => {
+          if (cursorY > pageHeight - 110) {
+            doc.addPage();
+            cursorY = 44;
+          }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(9);
+          doc.setTextColor(30, 58, 138);
+          doc.text(
+            `Batch ${bSec.batch} (${bSec.rows.length} ${bSec.rows.length === 1 ? 'Paper' : 'Papers'})`,
+            marginX,
+            cursorY
+          );
+          const endY = renderTable(bSec.rows, columns, cursorY + 5);
+          cursorY = endY + 14;
+        });
+        cursorY += 6;
+      } else {
+        const endY = renderTable(group.rows, columns, cursorY + 6);
+        cursorY = endY + 20;
+      }
     });
   }
 
@@ -420,7 +481,8 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
     filename: buildSafePdfFilename(
       prepared.summary,
       layoutMode,
-      options?.departmentFilter
+      options?.departmentFilter,
+      options?.academicBatch
     ),
   };
 }

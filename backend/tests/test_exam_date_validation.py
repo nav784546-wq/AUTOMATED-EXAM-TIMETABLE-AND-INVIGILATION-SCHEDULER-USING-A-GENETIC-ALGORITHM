@@ -82,8 +82,12 @@ class ExamDateValidationTests(unittest.TestCase):
         self.assertFalse(res["isValid"])
         self.assertFalse(res["oneExamPerDay"]["valid"])
         self.assertEqual(res["counts"]["departmentSameDayViolations"], 1)
-        self.assertIn("17.11.2026", res["warnings"][0])
-        self.assertIn("Only one examination per day per department is allowed", res["warnings"][0])
+        self.assertTrue(
+            any(
+                "17.11.2026" in w and "Only one examination per day per department is allowed" in w
+                for w in res["warnings"]
+            )
+        )
 
     def test_2_same_dept_nov_17_and_18_rejected_minimum_gap(self):
         schedule = [
@@ -152,7 +156,7 @@ class ExamDateValidationTests(unittest.TestCase):
         schedule = [
             _make_exam("ex1", "s1", "AIDS1", "Tamil", "BCA (AI & DS)", "2026-11-17", "FN (09:30 - 12:30)", "h1", "f1"),
             _make_exam("ex2", "s2", "AIDS2", "English", "BCA (AI & DS)", "2026-11-20", "FN (09:30 - 12:30)", "h1", "f1"),
-            _make_exam("ex3", "s3", "DT1", "Tamil", "BCA (DT)", "2026-11-17", "FN (09:30 - 12:30)", "h2", "f2"),
+            _make_exam("ex3", "s3", "DT1", "Tamil", "BCA (DT)", "2026-11-17", "AN (14:00 - 17:00)", "h2", "f2"),
             _make_exam("ex4", "s4", "DT2", "English", "BCA (DT)", "2026-11-21", "AN (14:00 - 17:00)", "h2", "f2"),
         ]
         res = validate_complete_exam_timetable(schedule, departments=self.departments, halls=self.halls, faculty=self.faculty)
@@ -218,6 +222,62 @@ class ExamDateValidationTests(unittest.TestCase):
         self.assertTrue(check["isValid"])
         self.assertEqual(check["counts"]["departmentSameDayViolations"], 0)
         self.assertEqual(check["counts"]["departmentGapViolations"], 0)
+        self.assertEqual(check["counts"]["sessionConsistencyViolations"], 0)
+
+    def test_11_batch_session_consistency_rejected_when_mixed_and_allowed_across_batches(self):
+        mixed_schedule = [
+            _make_exam("m1", "s1", "TAM", "Tamil", "BCA (AI & DS)", "2026-11-16", "AN (14:00 - 17:00)", "h1", "f1", batch="2024"),
+            _make_exam("m2", "s2", "ENG", "English", "BCA (AI & DS)", "2026-11-19", "FN (09:30 - 12:30)", "h1", "f1", batch="2024"),
+            _make_exam("m3", "s3", "MAT", "Maths", "BCA (AI & DS)", "2026-11-22", "FN (09:30 - 12:30)", "h1", "f1", batch="2024"),
+            _make_exam("m4", "s4", "SCI", "Science", "BCA (AI & DS)", "2026-11-25", "AN (14:00 - 17:00)", "h1", "f1", batch="2024"),
+            _make_exam("m5", "s5", "SOC", "Social Science", "BCA (AI & DS)", "2026-11-28", "FN (09:30 - 12:30)", "h1", "f1", batch="2024"),
+        ]
+        mixed_res = validate_complete_exam_timetable(mixed_schedule, departments=self.departments, halls=self.halls, faculty=self.faculty)
+        self.assertFalse(mixed_res["isValid"])
+        self.assertEqual(mixed_res["counts"]["sessionConsistencyViolations"], 1)
+
+        independent_batches_schedule = [
+            _make_exam("b24-1", "s1", "PY1", "Python", "BCA (AI & DS)", "2026-11-16", "AN (14:00 - 17:00)", "h1", "f1", batch="2024"),
+            _make_exam("b24-2", "s2", "ML1", "ML", "BCA (AI & DS)", "2026-11-19", "AN (14:00 - 17:00)", "h1", "f1", batch="2024"),
+            _make_exam("b25-1", "s3", "JV1", "Java", "BCA (AI & DS)", "2026-11-22", "FN (09:30 - 12:30)", "h2", "f2", batch="2025"),
+            _make_exam("b25-2", "s4", "DS1", "DS", "BCA (AI & DS)", "2026-11-25", "FN (09:30 - 12:30)", "h2", "f2", batch="2025"),
+        ]
+        ok_res = validate_complete_exam_timetable(independent_batches_schedule, departments=self.departments, halls=self.halls, faculty=self.faculty)
+        self.assertTrue(ok_res["isValid"])
+        self.assertEqual(ok_res["counts"]["sessionConsistencyViolations"], 0)
+
+    def test_12_python_ga_maintains_per_cohort_session_consistency(self):
+        subjects = [
+            {"id": "t1", "code": "TAM", "name": "Tamil", "department": "BCA", "batch": "2024", "semester": 3, "section": "Section A", "enrolledCount": 40},
+            {"id": "t2", "code": "ENG", "name": "English", "department": "BCA", "batch": "2024", "semester": 3, "section": "Section A", "enrolledCount": 40},
+            {"id": "t3", "code": "MAT", "name": "Maths", "department": "BCA", "batch": "2024", "semester": 3, "section": "Section A", "enrolledCount": 40},
+            {"id": "t4", "code": "SCI", "name": "Science", "department": "BCA", "batch": "2024", "semester": 3, "section": "Section A", "enrolledCount": 40},
+            {"id": "t5", "code": "SOC", "name": "Social Science", "department": "BCA", "batch": "2024", "semester": 3, "section": "Section A", "enrolledCount": 40},
+            {"id": "b25-1", "code": "JV1", "name": "Java", "department": "BCA", "batch": "2025", "semester": 1, "section": "Section A", "enrolledCount": 40},
+            {"id": "b25-2", "code": "OS1", "name": "Operating Systems", "department": "BCA", "batch": "2025", "semester": 1, "section": "Section A", "enrolledCount": 40},
+        ]
+        exams = [{"id": f"ex-{s['id']}", "subjectId": s["id"]} for s in subjects]
+        result = run_genetic_algorithm(
+            exams,
+            subjects,
+            self.halls,
+            self.faculty,
+            config={
+                "populationSize": 25,
+                "generations": 35,
+                "availableDates": [
+                    "2026-11-16", "2026-11-19", "2026-11-22", "2026-11-25",
+                    "2026-11-28", "2026-12-01", "2026-12-04",
+                ],
+            },
+            students=[],
+            departments=[{"id": "dept-bca", "name": "BCA"}],
+        )
+        self.assertEqual(result["hardConflicts"], 0)
+        b24_sessions = {row["session"] for row in result["bestSchedule"] if row.get("batch") == "2024"}
+        b25_sessions = {row["session"] for row in result["bestSchedule"] if row.get("batch") == "2025"}
+        self.assertEqual(len(b24_sessions), 1)
+        self.assertEqual(len(b25_sessions), 1)
 
 
 if __name__ == "__main__":

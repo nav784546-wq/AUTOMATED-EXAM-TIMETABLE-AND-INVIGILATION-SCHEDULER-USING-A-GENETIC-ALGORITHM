@@ -2,6 +2,7 @@
  * Pure dashboard metric & chart data builders for OverviewDashboard,
  * DashboardSummary, and DashboardWidget.
  */
+import { normalizeCohortKey, resolveItemBatch } from './batchSubjectSync.js';
 
 export function abbreviateDepartment(departmentName) {
   const name = String(departmentName || '').trim();
@@ -50,6 +51,146 @@ export function computeDashboardSummary({
   };
 }
 
+export function resolveItemSemester(item, subjectById) {
+  if (!item) return null;
+  if (item.semester !== undefined && item.semester !== null && item.semester !== '') {
+    return Number(item.semester);
+  }
+  const sub = subjectById?.get(item.subjectId);
+  if (sub && sub.semester !== undefined && sub.semester !== null && sub.semester !== '') {
+    return Number(sub.semester);
+  }
+  return null;
+}
+
+export function filterScheduleByDepartmentAndSemester({
+  schedule = [],
+  subjects = [],
+  department = 'ALL',
+  semester = 'ALL',
+  batch = 'ALL',
+}) {
+  const subjectById = new Map((subjects || []).map((s) => [s.id, s]));
+  const batchKey = normalizeCohortKey(batch);
+  return (schedule || []).filter((item) => {
+    if (department && department !== 'ALL' && item.department !== department) {
+      return false;
+    }
+    if (batchKey && batchKey !== 'all') {
+      const itemBatch = normalizeCohortKey(resolveItemBatch(item, subjectById));
+      if (!itemBatch || itemBatch !== batchKey) {
+        return false;
+      }
+    }
+    if (semester && semester !== 'ALL') {
+      const itemSem = resolveItemSemester(item, subjectById);
+      if (Number(itemSem) !== Number(semester)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function computeScopedDashboardSummary({
+  schedule = [],
+  halls = [],
+  faculty = [],
+  students = [],
+  departments = [],
+  subjects = [],
+  conflicts = {},
+  selectedDepartment = 'ALL',
+  selectedSemester = 'ALL',
+  selectedBatch = 'ALL',
+}) {
+  const isFiltered =
+    selectedDepartment !== 'ALL' ||
+    selectedSemester !== 'ALL' ||
+    (selectedBatch && selectedBatch !== 'ALL');
+  const filteredSchedule = isFiltered
+    ? filterScheduleByDepartmentAndSemester({
+        schedule,
+        subjects,
+        department: selectedDepartment,
+        semester: selectedSemester,
+        batch: selectedBatch,
+      })
+    : schedule;
+
+  const batchKey = normalizeCohortKey(selectedBatch);
+  const filteredStudents = isFiltered
+    ? (students || []).filter((st) => {
+        if (selectedDepartment !== 'ALL' && st.department !== selectedDepartment) {
+          return false;
+        }
+        if (batchKey && batchKey !== 'all' && normalizeCohortKey(st.batch) !== batchKey) {
+          return false;
+        }
+        if (selectedSemester !== 'ALL' && st.semester !== undefined && st.semester !== null) {
+          return Number(st.semester) === Number(selectedSemester);
+        }
+        return true;
+      })
+    : students;
+
+  const base = computeDashboardSummary({
+    schedule: filteredSchedule,
+    halls,
+    faculty,
+    students: filteredStudents,
+    departments,
+  });
+
+  if (!isFiltered) {
+    return {
+      ...base,
+      isFiltered: false,
+      totalHardViolations: conflicts?.totalHardViolations ?? 0,
+      departmentWarnings: conflicts?.departmentWarnings ?? 0,
+      hallUtilizationRate: conflicts?.utilizationRate ?? 0,
+      filteredSchedule,
+    };
+  }
+
+  let scopedEnrolled = 0;
+  let scopedCapacity = 0;
+  let scopedViolations = 0;
+  let scopedWarnings = 0;
+
+  for (const item of filteredSchedule) {
+    scopedEnrolled += Number(item.enrolledCount || 0);
+    scopedCapacity += Number(item.hallCapacity || 0);
+    if (
+      item.hasStudentClash ||
+      item.hasInvigilatorConflict ||
+      item.hasCapacityIssue ||
+      item.hasHallDoubleBooking ||
+      item.hasDepartmentDateViolation ||
+      item.hasDepartmentGapViolation ||
+      item.hasDepartmentIndependenceViolation ||
+      item.hasSessionConsistencyViolation
+    ) {
+      scopedViolations += 1;
+    }
+    if (item.hasDepartmentWarning) {
+      scopedWarnings += 1;
+    }
+  }
+
+  const scopedUtilization =
+    scopedCapacity > 0 ? Math.round(Math.min(100, (scopedEnrolled / scopedCapacity) * 100) * 10) / 10 : 0;
+
+  return {
+    ...base,
+    isFiltered: true,
+    totalHardViolations: scopedViolations,
+    departmentWarnings: scopedWarnings,
+    hallUtilizationRate: scopedUtilization,
+    filteredSchedule,
+  };
+}
+
 export function getAvailableSemesters({ schedule = [], subjects = [] }) {
   const semesterSet = new Set();
   for (const sub of subjects) {
@@ -67,14 +208,33 @@ export function getAvailableSemesters({ schedule = [], subjects = [] }) {
     .sort((a, b) => a - b);
 }
 
+export function getAvailableBatches({ schedule = [], subjects = [], batches = [] }) {
+  const batchSet = new Set();
+  for (const b of batches || []) {
+    const val = String(b || '').trim();
+    if (val) batchSet.add(val);
+  }
+  for (const sub of subjects || []) {
+    const val = String(sub?.batch || '').trim();
+    if (val) batchSet.add(val);
+  }
+  for (const item of schedule || []) {
+    const val = String(item?.batch || item?.academicYear || '').trim();
+    if (val) batchSet.add(val);
+  }
+  return Array.from(batchSet).sort((a, b) => a.localeCompare(b));
+}
+
 export function buildDepartmentExamDistribution({
   schedule = [],
   departments = [],
   subjects = [],
   semester = 'ALL',
+  batch = 'ALL',
 }) {
   const subjectById = new Map(subjects.map((s) => [s.id, s]));
   const counts = new Map();
+  const batchKey = normalizeCohortKey(batch);
 
   for (const dept of departments) {
     const deptName = typeof dept === 'string' ? dept : dept?.name;
@@ -89,6 +249,13 @@ export function buildDepartmentExamDistribution({
 
     if (semester !== 'ALL' && Number(itemSemester) !== Number(semester)) {
       continue;
+    }
+
+    if (batchKey && batchKey !== 'all') {
+      const itemBatch = normalizeCohortKey(resolveItemBatch(item, subjectById));
+      if (!itemBatch || itemBatch !== batchKey) {
+        continue;
+      }
     }
 
     const dept = item.department || 'General';

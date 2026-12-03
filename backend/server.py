@@ -17,6 +17,8 @@ from backend.services.subsection import divide_department_students
 from backend.services.exam_date_validation import (
     DEFAULT_SCHEDULING_POLICY,
     normalize_scheduling_policy,
+    resolve_cohort_identity,
+    short_session_label,
     validate_complete_exam_timetable,
 )
 from backend.services.hall_allocation_service import (
@@ -444,6 +446,7 @@ def compute_schedule_conflicts(
     same_day_ids = set(validation["oneExamPerDay"]["violatingExamIds"])
     gap_ids = set(validation["minimumExamGap"]["violatingExamIds"])
     indep_ids = set(validation["departmentIndependence"]["violatingExamIds"])
+    sess_cons_ids = set(validation["batchSessionConsistency"]["violatingExamIds"])
 
     updated = []
     student_clashes = 0
@@ -475,6 +478,7 @@ def compute_schedule_conflicts(
         has_dept_date_violation = eid in same_day_ids
         has_dept_gap_violation = eid in gap_ids
         has_dept_indep_violation = eid in indep_ids
+        has_sess_cons_violation = eid in sess_cons_ids
 
         if has_student_clash:
             student_clashes += 1
@@ -499,6 +503,7 @@ def compute_schedule_conflicts(
         cloned["hasDepartmentDateViolation"] = has_dept_date_violation
         cloned["hasDepartmentGapViolation"] = has_dept_gap_violation
         cloned["hasDepartmentIndependenceViolation"] = has_dept_indep_violation
+        cloned["hasSessionConsistencyViolation"] = has_sess_cons_violation
         updated.append(cloned)
 
     avail_fac = [f for f in faculty_list if bool(f.get("available", 1))]
@@ -513,6 +518,7 @@ def compute_schedule_conflicts(
     dept_same_day_violations = validation["counts"]["departmentSameDayViolations"]
     dept_gap_violations = validation["counts"]["departmentGapViolations"]
     dept_indep_violations = validation["counts"]["departmentIndependenceViolations"]
+    sess_cons_violations = validation["counts"]["sessionConsistencyViolations"]
 
     total_hard = (
         student_clashes
@@ -522,6 +528,7 @@ def compute_schedule_conflicts(
         + dept_same_day_violations
         + dept_gap_violations
         + dept_indep_violations
+        + sess_cons_violations
     )
     util_rate = round(min(100.0, (total_enrolled / total_capacity) * 100.0), 1) if total_capacity > 0 else 0.0
     conflicts = {
@@ -533,6 +540,8 @@ def compute_schedule_conflicts(
         "departmentSameDayViolations": dept_same_day_violations,
         "departmentGapViolations": dept_gap_violations,
         "departmentIndependenceViolations": dept_indep_violations,
+        "sessionConsistencyViolations": sess_cons_violations,
+        "cohortSessionSummary": validation["batchSessionConsistency"]["cohortSessions"],
         "validationWarnings": validation["warnings"],
         "departmentTimelines": validation["departmentTimelines"],
         "totalHardViolations": total_hard,
@@ -553,6 +562,7 @@ def save_conflict_report_for_schedule(conn, schedule_id, schedule_list, conflict
         or item.get("hasDepartmentDateViolation")
         or item.get("hasDepartmentGapViolation")
         or item.get("hasDepartmentIndependenceViolation")
+        or item.get("hasSessionConsistencyViolation")
     ]
     report_id = f"rep-{uuid.uuid4().hex[:8]}"
     c.execute(
@@ -579,11 +589,35 @@ def save_conflict_report_for_schedule(conn, schedule_id, schedule_list, conflict
     return report_id
 
 
+MAX_BODY_BYTES = 10 * 1024 * 1024
+ALLOWED_CORS_ORIGINS = {
+    origin
+    for origin in [
+        'http://localhost:3000',
+        'http://127.0.0.1:3000',
+        'http://localhost:5173',
+        os.environ.get('ALLOWED_ORIGIN', '').strip(),
+    ]
+    if origin
+}
+
+
+class PayloadTooLargeError(Exception):
+    pass
+
+
+class BadRequestError(Exception):
+    pass
+
+
 class ExamGridRequestHandler(BaseHTTPRequestHandler):
     def end_headers(self):
-        self.send_header('Access-Control-Allow-Origin', '*')
+        origin = (self.headers.get('Origin') or '').strip()
+        if origin in ALLOWED_CORS_ORIGINS:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
         self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Preview-Autostart')
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -597,14 +631,73 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode('utf-8'))
 
     def parse_body(self):
-        content_length = int(self.headers.get('Content-Length', 0))
+        raw_len = (self.headers.get('Content-Length') or '0').strip()
+        try:
+            content_length = int(raw_len)
+        except ValueError:
+            raise BadRequestError('Invalid Content-Length header.')
+        if content_length < 0:
+            raise BadRequestError('Negative Content-Length header.')
+        if content_length > MAX_BODY_BYTES:
+            raise PayloadTooLargeError('Request payload exceeds maximum allowed size (10 MB).')
         if content_length > 0:
             body = self.rfile.read(content_length).decode('utf-8')
             try:
-                return json.loads(body)
+                parsed = json.loads(body)
+                return parsed if isinstance(parsed, dict) else {}
             except Exception:
                 return {}
         return {}
+
+    def _safe_parse_body(self):
+        try:
+            return self.parse_body()
+        except PayloadTooLargeError as exc:
+            self.send_json({"error": str(exc)}, status=413)
+            return None
+        except BadRequestError as exc:
+            self.send_json({"error": str(exc)}, status=400)
+            return None
+
+    def _resolve_verified_requester(self, query=None, body=None):
+        verified_mode = (self.headers.get('X-Verified-Mode') or '').strip().lower()
+        verified_email = (self.headers.get('X-Verified-Admin-Email') or '').strip().lower()
+        verified_uid = (self.headers.get('X-Verified-Admin-Uid') or '').strip()
+        if verified_mode == 'firebase' or verified_uid or verified_email:
+            return verified_email, verified_uid
+
+        q_email = (query.get('requesterEmail', [''])[0] or query.get('email', [''])[0]) if query else ''
+        q_uid = (query.get('requesterUid', [''])[0] or query.get('uid', [''])[0]) if query else ''
+        b_email = body.get('requesterEmail') if isinstance(body, dict) else ''
+        b_uid = body.get('requesterUid') if isinstance(body, dict) else ''
+        req_email = str(q_email or b_email or self.headers.get('X-Admin-Email') or '').strip().lower()
+        req_uid = str(q_uid or b_uid or self.headers.get('X-Admin-Uid') or '').strip()
+        return req_email, req_uid
+
+    def _sync_students_enrolled_subjects(self, cursor):
+        cursor.execute("SELECT id, department, batch FROM subjects ORDER BY code ASC")
+        cohort_subjects = {}
+        for s_row in cursor.fetchall():
+            dept_key = str(s_row["department"] or "").strip().lower()
+            batch_key = str(s_row["batch"] or "").strip().lower()
+            if not dept_key or not batch_key:
+                continue
+            cohort_subjects.setdefault((dept_key, batch_key), []).append(s_row["id"])
+
+        cursor.execute("SELECT id, department, batch, enrolled_subject_ids FROM students")
+        for stu_row in cursor.fetchall():
+            dept_key = str(stu_row["department"] or "").strip().lower()
+            batch_key = str(stu_row["batch"] or "").strip().lower()
+            expected_ids = cohort_subjects.get((dept_key, batch_key), [])[:50]
+            try:
+                current_ids = json.loads(stu_row["enrolled_subject_ids"] or "[]")
+            except Exception:
+                current_ids = []
+            if current_ids != expected_ids:
+                cursor.execute(
+                    "UPDATE students SET enrolled_subject_ids = ? WHERE id = ?",
+                    (json.dumps(expected_ids), stu_row["id"]),
+                )
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -671,12 +764,19 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
 
         if path == '/api/subjects':
             dept = query.get('department', [None])[0]
+            batch = query.get('batch', [None])[0]
             conn = get_connection()
             c = conn.cursor()
-            if dept:
-                c.execute("SELECT * FROM subjects WHERE department = ? ORDER BY code ASC", (dept,))
-            else:
-                c.execute("SELECT * FROM subjects ORDER BY code ASC")
+            clauses = []
+            params = []
+            if dept and dept != 'ALL':
+                clauses.append("LOWER(department) = LOWER(?)")
+                params.append(dept.strip())
+            if batch and batch != 'ALL':
+                clauses.append("LOWER(batch) = LOWER(?)")
+                params.append(batch.strip())
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            c.execute(f"SELECT * FROM subjects {where_sql} ORDER BY code ASC", tuple(params))
             rows = c.fetchall()
             conn.close()
             self.send_json([
@@ -1012,6 +1112,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 "convergedAtGeneration": row["converged_at_generation"] or 0,
                 "executionTimeMs": row["execution_time_ms"] or 0,
                 "scope": row["scope"] or "ALL",
+                "isConfirmed": bool(row["is_confirmed"]) if "is_confirmed" in row.keys() else False,
                 "schedule": json.loads(row["schedule_json"]),
             })
             return
@@ -1043,6 +1144,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 "convergedAtGeneration": row["converged_at_generation"] or 0,
                 "executionTimeMs": row["execution_time_ms"] or 0,
                 "scope": row["scope"] or "ALL",
+                "isConfirmed": bool(row["is_confirmed"]) if "is_confirmed" in row.keys() else False,
                 "schedule": json.loads(row["schedule_json"]),
             })
             return
@@ -1109,7 +1211,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             conn.close()
             schedule = json.loads(row["schedule_json"]) if row else []
             headers = [
-                "Date", "Session", "Subject Code", "Subject Name", "Department",
+                "Date", "Session", "Subject Code", "Subject Name", "Department", "Batch",
                 "Enrolled Students", "Hall Number", "Hall Capacity",
                 "Assigned Invigilator", "Invigilator Dept", "Status"
             ]
@@ -1122,6 +1224,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     str(item.get("subjectCode", "")),
                     str(item.get("subjectName", "")),
                     str(item.get("department", "")),
+                    str(item.get("batch", "")),
                     str(item.get("enrolledCount", 0)),
                     str(item.get("hallNumber", "")),
                     str(item.get("hallCapacity", 0)),
@@ -1159,8 +1262,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/admin/me':
-            email_val = query.get('email', [self.headers.get('X-Admin-Email', '')])[0]
-            uid_val = query.get('uid', [self.headers.get('X-Admin-Uid', '')])[0]
+            email_val, uid_val = self._resolve_verified_requester(query=query)
             conn = get_connection()
             try:
                 info = resolve_requester_admin(conn, email=email_val, uid=uid_val, bootstrap=True)
@@ -1170,8 +1272,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/admin/accounts':
-            req_email = query.get('requesterEmail', [self.headers.get('X-Admin-Email', '')])[0]
-            req_uid = query.get('requesterUid', [self.headers.get('X-Admin-Uid', '')])[0]
+            req_email, req_uid = self._resolve_verified_requester(query=query)
             conn = get_connection()
             try:
                 result = list_admin_accounts(
@@ -1185,8 +1286,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == '/api/admin/audit-logs':
-            req_email = query.get('requesterEmail', [self.headers.get('X-Admin-Email', '')])[0]
-            req_uid = query.get('requesterUid', [self.headers.get('X-Admin-Uid', '')])[0]
+            req_email, req_uid = self._resolve_verified_requester(query=query)
             category = query.get('category', [''])[0]
             outcome = query.get('outcome', [''])[0]
             search = query.get('search', [''])[0]
@@ -1222,7 +1322,9 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        body = self.parse_body()
+        body = self._safe_parse_body()
+        if body is None:
+            return
 
         if path == '/api/departments':
             dept_id = body.get('id') or f"dept-{uuid.uuid4().hex[:8]}"
@@ -1316,23 +1418,34 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             sub_id = body.get('id') or f"sub-{uuid.uuid4().hex[:8]}"
             code = str(body.get('code', '')).strip().upper()
             name = str(body.get('name', '')).strip()
+            department = str(body.get('department', '')).strip()
+            batch_val = str(body.get('batch', '')).strip()
             if not code or not name:
                 self.send_json({"error": "Subject code and name are required."}, status=400)
                 return
+            if not department or not batch_val:
+                self.send_json({"error": "Subject department and academic batch are required."}, status=400)
+                return
             conn = get_connection()
             c = conn.cursor()
-            c.execute("SELECT id FROM subjects WHERE LOWER(code) = LOWER(?)", (code,))
+            c.execute(
+                "SELECT id FROM subjects WHERE LOWER(code) = LOWER(?) AND LOWER(department) = LOWER(?) AND LOWER(batch) = LOWER(?)",
+                (code, department, batch_val),
+            )
             if c.fetchone():
                 conn.close()
-                self.send_json({"error": f"Subject code '{code}' already exists."}, status=409)
+                self.send_json(
+                    {"error": f"Subject code '{code}' already exists in {department} (Batch {batch_val})."},
+                    status=409,
+                )
                 return
             try:
                 payload = {
                     "id": sub_id,
                     "code": code,
                     "name": name,
-                    "department": body.get('department', ''),
-                    "batch": body.get('batch', '2024'),
+                    "department": department,
+                    "batch": batch_val,
                     "section": body.get('section', 'Section A'),
                     "semester": int(body.get('semester', 1)),
                     "enrolledCount": int(body.get('enrolledCount', 50)),
@@ -1353,12 +1466,16 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                         payload["enrolledCount"],
                     )
                 )
+                self._sync_students_enrolled_subjects(c)
                 conn.commit()
                 conn.close()
                 self.send_json(payload)
             except sqlite3.IntegrityError:
                 conn.close()
-                self.send_json({"error": f"Subject code '{code}' already exists."}, status=409)
+                self.send_json(
+                    {"error": f"Subject code '{code}' already exists in {department} (Batch {batch_val})."},
+                    status=409,
+                )
             return
 
         if path == '/api/halls':
@@ -1455,6 +1572,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             stu_id = body.get('id') or f"stu-{uuid.uuid4().hex[:8]}"
             reg_no = str(body.get('regNo', '')).strip().upper()
             name = str(body.get('name', '')).strip()
+            department = str(body.get('department', '')).strip()
+            batch_val = str(body.get('batch', '2024')).strip()
             if not reg_no or not name:
                 self.send_json({"error": "Student registration number and name are required."}, status=400)
                 return
@@ -1466,15 +1585,20 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": f"Registration number '{reg_no}' already exists."}, status=409)
                 return
             try:
+                c.execute(
+                    "SELECT id FROM subjects WHERE LOWER(department) = LOWER(?) AND LOWER(batch) = LOWER(?) ORDER BY code ASC",
+                    (department, batch_val),
+                )
+                auto_subject_ids = [r["id"] for r in c.fetchall()][:50]
                 payload = {
                     "id": stu_id,
                     "regNo": reg_no,
                     "name": name,
-                    "department": body.get('department', ''),
+                    "department": department,
                     "section": body.get('section', 'Section A'),
-                    "batch": body.get('batch', '2024'),
+                    "batch": batch_val,
                     "semester": int(body.get('semester', 1)),
-                    "enrolledSubjectIds": body.get('enrolledSubjectIds', []),
+                    "enrolledSubjectIds": auto_subject_ids,
                 }
                 c.execute(
                     """
@@ -1612,32 +1736,54 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             for f in facs:
                 f["maxDuties"] = f["max_duties"]
                 f["available"] = bool(f.get("available", 1))
-            c.execute("SELECT id, reg_no, enrolled_subject_ids FROM students")
+            c.execute("SELECT id, reg_no, department, batch, section, enrolled_subject_ids FROM students")
             stus = []
             for r in c.fetchall():
                 try:
                     sub_ids = json.loads(r["enrolled_subject_ids"] or "[]")
                 except Exception:
                     sub_ids = []
-                stus.append({"id": r["id"], "regNo": r["reg_no"], "enrolledSubjectIds": sub_ids})
+                stus.append({
+                    "id": r["id"],
+                    "regNo": r["reg_no"],
+                    "department": r["department"],
+                    "batch": r["batch"],
+                    "section": r["section"],
+                    "enrolledSubjectIds": sub_ids,
+                })
             conn.close()
 
             scope = body.get("scope", "ALL")
             if scope == "SINGLE_DAY" and body.get("selectedSubjectIds"):
                 sub_set = set(body.get("selectedSubjectIds") or [])
                 subs = [s for s in subs if s.get("id") in sub_set]
-            elif scope == "SELECTED" and body.get("selectedDepartments"):
-                dept_set = set(body.get("selectedDepartments") or [])
-                subs = [s for s in subs if s.get("department") in dept_set]
-                if body.get("selectedCourses"):
-                    course_set = set(body.get("selectedCourses") or [])
+                stus = [st for st in stus if any(sid in sub_set for sid in st.get("enrolledSubjectIds") or [])]
+            elif scope == "SELECTED":
+                dept_list = body.get("selectedDepartments") or []
+                batch_list = body.get("selectedBatches") or []
+                course_list = body.get("selectedCourses") or []
+                sec_list = body.get("selectedSections") or []
+                if dept_list:
+                    dept_set = {str(d).strip().lower() for d in dept_list if str(d).strip()}
+                    subs = [s for s in subs if str(s.get("department", "")).strip().lower() in dept_set]
+                    stus = [st for st in stus if str(st.get("department", "")).strip().lower() in dept_set]
+                if batch_list:
+                    batch_set = {str(b).strip().lower() for b in batch_list if str(b).strip()}
+                    subs = [s for s in subs if str(s.get("batch", "")).strip().lower() in batch_set]
+                    stus = [st for st in stus if str(st.get("batch", "")).strip().lower() in batch_set]
+                if course_list:
+                    course_set = set(course_list)
                     subs = [s for s in subs if s.get("code") in course_set or s.get("name") in course_set]
-                if body.get("selectedSections"):
-                    sec_set = set(body.get("selectedSections") or [])
+                if sec_list:
+                    sec_set = set(sec_list)
                     subs = [s for s in subs if s.get("section") in sec_set]
-                if body.get("selectedBatches"):
-                    batch_set = set(body.get("selectedBatches") or [])
-                    subs = [s for s in subs if s.get("batch") in batch_set]
+
+            if not subs:
+                self.send_json(
+                    {"error": "No subjects match the selected department and academic batch scope."},
+                    status=400,
+                )
+                return
 
             policy = normalize_scheduling_policy(body.get("policy") or body.get("constraintConfig") or get_stored_scheduling_policy())
             exams = [{"id": f"exam-{i+1}", "subjectId": s["id"], "durationMinutes": 180} for i, s in enumerate(subs)]
@@ -1681,8 +1827,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 """
                 INSERT INTO schedules (
                     id, schedule_json, fitness, hard_conflicts, soft_score,
-                    history_json, conflicts_json, converged_at_generation, execution_time_ms, scope
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    history_json, conflicts_json, converged_at_generation, execution_time_ms, scope, is_confirmed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                 """,
                 (
                     sched_id,
@@ -1731,6 +1877,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             exec_ms = float(body.get('executionTimeMs', 0))
             scope = str(body.get('scope', 'ALL'))
             allow_override = bool(body.get('allowOverride', False))
+            is_confirmed = 1 if bool(body.get('isConfirmed', False)) else 0
 
             conn = get_connection()
             c = conn.cursor()
@@ -1786,8 +1933,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 """
                 INSERT OR REPLACE INTO schedules (
                     id, schedule_json, fitness, hard_conflicts, soft_score,
-                    history_json, conflicts_json, converged_at_generation, execution_time_ms, scope
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    history_json, conflicts_json, converged_at_generation, execution_time_ms, scope, is_confirmed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sched_id,
@@ -1800,6 +1947,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     converged,
                     exec_ms,
                     scope,
+                    is_confirmed,
                 )
             )
             tt_id = f"tt-{sched_id}"
@@ -1810,7 +1958,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             save_conflict_report_for_schedule(conn, sched_id, updated_sched, final_conflicts)
             conn.commit()
             conn.close()
-            self.send_json({"success": True, "scheduleId": sched_id, "validation": validation, "conflicts": final_conflicts})
+            self.send_json({"success": True, "scheduleId": sched_id, "isConfirmed": bool(is_confirmed), "validation": validation, "conflicts": final_conflicts})
             return
 
         if path == '/api/scheduler/override-faculty':
@@ -1853,7 +2001,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
 
             updated_sched, conflicts = compute_schedule_conflicts(sched, all_facs)
             c.execute(
-                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ? WHERE id = ?",
+                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ?, is_confirmed = 0 WHERE id = ?",
                 (json.dumps(updated_sched), conflicts["totalHardViolations"], json.dumps(conflicts), row["id"]),
             )
             c.execute(
@@ -1944,7 +2092,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 policy=policy,
             )
             dept_violation_count = (
-                validation["counts"]["departmentSameDayViolations"]
+                validation["counts"]["sessionConsistencyViolations"]
+                + validation["counts"]["departmentSameDayViolations"]
                 + validation["counts"]["departmentGapViolations"]
                 + validation["counts"]["departmentIndependenceViolations"]
             )
@@ -1964,7 +2113,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 policy=policy,
             )
             c.execute(
-                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ? WHERE id = ?",
+                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ?, is_confirmed = 0 WHERE id = ?",
                 (json.dumps(updated_sched), conflicts["totalHardViolations"], json.dumps(conflicts), row["id"]),
             )
             c.execute(
@@ -2359,8 +2508,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             forwarded = str(self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
             client_ip = forwarded or (self.client_address[0] if self.client_address else '')
             user_agent = str(self.headers.get('User-Agent') or '').strip()
-            req_email = str(body.get('requesterEmail') or self.headers.get('X-Admin-Email') or '').strip()
-            req_uid = str(body.get('requesterUid') or self.headers.get('X-Admin-Uid') or '').strip()
+            req_email, req_uid = self._resolve_verified_requester(body=body)
             conn = get_connection()
             try:
                 created = create_admin_account(
@@ -2395,6 +2543,9 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             forwarded = str(self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
             client_ip = forwarded or (self.client_address[0] if self.client_address else '')
             user_agent = str(self.headers.get('User-Agent') or '').strip()
+            ver_email, ver_uid = self._resolve_verified_requester(body=body)
+            actor_email = ver_email or str(body.get('actorEmail') or '').strip().lower()
+            actor_uid = ver_uid or str(body.get('actorUid') or '').strip()
             conn = get_connection()
             try:
                 entry = record_system_audit_log(
@@ -2403,8 +2554,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     action=str(body.get('action') or '').strip(),
                     summary=str(body.get('summary') or '').strip(),
                     outcome=str(body.get('outcome') or 'SUCCESS').strip(),
-                    actor_email=str(body.get('actorEmail') or self.headers.get('X-Admin-Email') or '').strip(),
-                    actor_uid=str(body.get('actorUid') or self.headers.get('X-Admin-Uid') or '').strip(),
+                    actor_email=actor_email,
+                    actor_uid=actor_uid,
                     actor_role=str(body.get('actorRole') or '').strip(),
                     target_type=str(body.get('targetType') or '').strip(),
                     target_id=str(body.get('targetId') or '').strip(),
@@ -2430,7 +2581,9 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
     def do_PUT(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        body = self.parse_body()
+        body = self._safe_parse_body()
+        if body is None:
+            return
 
         if path == '/api/scheduler/policy':
             saved = save_stored_scheduling_policy(body)
@@ -2484,7 +2637,9 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 stus.append({"id": r["id"], "regNo": r["reg_no"], "enrolledSubjectIds": sub_ids})
 
             sched = json.loads(row["schedule_json"])
+            subs_map = {s["id"]: s for s in subs if s.get("id")}
             policy = normalize_scheduling_policy(body.get("policy") or get_stored_scheduling_policy())
+            sync_batch_session = bool(body.get("syncBatchSession", True))
             prev_validation = validate_complete_exam_timetable(
                 sched,
                 departments=depts,
@@ -2496,8 +2651,11 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             )
 
             found = False
+            target_item = None
+            old_short_session = ""
             for item in sched:
                 if item.get("examId") == exam_id:
+                    old_short_session = short_session_label(item.get("session"))
                     if date_val:
                         item["date"] = date_val
                     if session_val:
@@ -2512,12 +2670,73 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                         item["invigilatorName"] = fac["name"]
                         item["invigilatorDept"] = fac["department"]
                     found = True
+                    target_item = item
                     break
 
             if not found:
                 conn.close()
                 self.send_json({"error": "Exam slot not found in schedule"}, status=404)
                 return
+
+            synced_cohort_count = 0
+            if sync_batch_session and session_val and target_item is not None:
+                new_short_session = short_session_label(session_val)
+                if new_short_session != old_short_session:
+                    target_cohort = resolve_cohort_identity(target_item, depts, subs_map)
+                    for item in sched:
+                        if item.get("examId") == exam_id:
+                            continue
+                        sib_cohort = resolve_cohort_identity(item, depts, subs_map)
+                        if sib_cohort["cohortKey"] == target_cohort["cohortKey"]:
+                            if short_session_label(item.get("session")) != new_short_session:
+                                item["session"] = session_val
+                                synced_cohort_count += 1
+                                # Preserve date/hall/invigilator unless shifting into (date, session_val) collides
+                                sib_date = item.get("date")
+                                sib_hall = item.get("hallId")
+                                sib_inv = item.get("invigilatorId") or item.get("facultyId")
+                                used_halls = {
+                                    other.get("hallId")
+                                    for other in sched
+                                    if other is not item
+                                    and other.get("date") == sib_date
+                                    and other.get("session") == session_val
+                                    and other.get("hallId")
+                                }
+                                if sib_hall and sib_hall in used_halls:
+                                    enrolled = int(item.get("enrolledCount") or 0)
+                                    free_hall = next(
+                                        (
+                                            h for h in all_halls
+                                            if h.get("available") and h["id"] not in used_halls and int(h.get("capacity") or 0) >= enrolled
+                                        ),
+                                        None,
+                                    )
+                                    if free_hall:
+                                        item["hallId"] = free_hall["id"]
+                                        item["hallNumber"] = free_hall["hallNumber"]
+                                        item["hallCapacity"] = free_hall["capacity"]
+                                used_fac = {
+                                    other.get("invigilatorId") or other.get("facultyId")
+                                    for other in sched
+                                    if other is not item
+                                    and other.get("date") == sib_date
+                                    and other.get("session") == session_val
+                                    and (other.get("invigilatorId") or other.get("facultyId"))
+                                }
+                                if sib_inv and sib_inv in used_fac:
+                                    free_fac = next(
+                                        (
+                                            f for f in all_facs
+                                            if bool(f.get("available", 1)) and f["id"] not in used_fac
+                                        ),
+                                        None,
+                                    )
+                                    if free_fac:
+                                        item["invigilatorId"] = free_fac["id"]
+                                        item["facultyId"] = free_fac["id"]
+                                        item["invigilatorName"] = free_fac["name"]
+                                        item["invigilatorDept"] = free_fac["department"]
 
             validation = validate_complete_exam_timetable(
                 sched,
@@ -2529,17 +2748,20 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 policy=policy,
             )
             dept_violation_ids = (
-                set(validation["oneExamPerDay"]["violatingExamIds"])
+                set(validation["batchSessionConsistency"]["violatingExamIds"])
+                | set(validation["oneExamPerDay"]["violatingExamIds"])
                 | set(validation["minimumExamGap"]["violatingExamIds"])
                 | set(validation["departmentIndependence"]["violatingExamIds"])
             )
             prev_dept_violation_count = (
-                prev_validation["counts"]["departmentSameDayViolations"]
+                prev_validation["counts"]["sessionConsistencyViolations"]
+                + prev_validation["counts"]["departmentSameDayViolations"]
                 + prev_validation["counts"]["departmentGapViolations"]
                 + prev_validation["counts"]["departmentIndependenceViolations"]
             )
             new_dept_violation_count = (
-                validation["counts"]["departmentSameDayViolations"]
+                validation["counts"]["sessionConsistencyViolations"]
+                + validation["counts"]["departmentSameDayViolations"]
                 + validation["counts"]["departmentGapViolations"]
                 + validation["counts"]["departmentIndependenceViolations"]
             )
@@ -2553,7 +2775,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     (
                         v["message"]
                         for v in (
-                            validation["oneExamPerDay"]["violations"]
+                            validation["batchSessionConsistency"]["violations"]
+                            + validation["oneExamPerDay"]["violations"]
                             + validation["minimumExamGap"]["violations"]
                             + validation["departmentIndependence"]["violations"]
                         )
@@ -2577,7 +2800,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 policy=policy,
             )
             c.execute(
-                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ? WHERE id = ?",
+                "UPDATE schedules SET schedule_json = ?, hard_conflicts = ?, conflicts_json = ?, is_confirmed = 0 WHERE id = ?",
                 (json.dumps(updated_sched), conflicts["totalHardViolations"], json.dumps(conflicts), row["id"]),
             )
             c.execute(
@@ -2589,6 +2812,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             conn.close()
             self.send_json({
                 "success": True,
+                "syncedCohortCount": synced_cohort_count,
                 "updatedSchedule": updated_sched,
                 "conflicts": conflicts,
                 "validation": validation,
@@ -2629,6 +2853,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 c.execute("UPDATE faculty SET department = ? WHERE department = ?", (new_name, old_name))
                 c.execute("UPDATE students SET department = ? WHERE department = ?", (new_name, old_name))
                 c.execute("UPDATE subsections SET department = ? WHERE department = ?", (new_name, old_name))
+                self._sync_students_enrolled_subjects(c)
                 conn.commit()
                 conn.close()
                 self.send_json({"id": existing["id"], "name": new_name})
@@ -2658,6 +2883,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 c.execute("UPDATE batches SET name = ? WHERE id = ?", (new_name, existing["id"]))
                 c.execute("UPDATE students SET batch = ? WHERE batch = ?", (new_name, old_name))
                 c.execute("UPDATE subjects SET batch = ? WHERE batch = ?", (new_name, old_name))
+                self._sync_students_enrolled_subjects(c)
                 conn.commit()
                 conn.close()
                 self.send_json({"id": existing["id"], "name": new_name})
@@ -2702,14 +2928,26 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             if resource == 'subjects':
                 code = str(body.get('code', '')).strip().upper()
                 name = str(body.get('name', '')).strip()
+                department = str(body.get('department', '')).strip()
+                batch_val = str(body.get('batch', '')).strip()
                 if not code or not name:
                     conn.close()
                     self.send_json({"error": "Subject code and name are required."}, status=400)
                     return
-                c.execute("SELECT id FROM subjects WHERE LOWER(code) = LOWER(?) AND id != ?", (code, resource_id))
+                if not department or not batch_val:
+                    conn.close()
+                    self.send_json({"error": "Subject department and academic batch are required."}, status=400)
+                    return
+                c.execute(
+                    "SELECT id FROM subjects WHERE LOWER(code) = LOWER(?) AND LOWER(department) = LOWER(?) AND LOWER(batch) = LOWER(?) AND id != ?",
+                    (code, department, batch_val, resource_id),
+                )
                 if c.fetchone():
                     conn.close()
-                    self.send_json({"error": f"Subject code '{code}' already exists."}, status=409)
+                    self.send_json(
+                        {"error": f"Subject code '{code}' already exists in {department} (Batch {batch_val})."},
+                        status=409,
+                    )
                     return
                 c.execute(
                     """
@@ -2719,17 +2957,25 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     (
                         code,
                         name,
-                        body.get('department', ''),
-                        body.get('batch', '2024'),
+                        department,
+                        batch_val,
                         body.get('section', 'Section A'),
                         int(body.get('semester', 1)),
                         int(body.get('enrolledCount', 50)),
                         resource_id,
                     )
                 )
+                self._sync_students_enrolled_subjects(c)
                 conn.commit()
                 conn.close()
-                self.send_json({"id": resource_id, **body, "code": code, "name": name})
+                self.send_json({
+                    "id": resource_id,
+                    **body,
+                    "code": code,
+                    "name": name,
+                    "department": department,
+                    "batch": batch_val,
+                })
                 return
 
             if resource == 'halls':
@@ -2801,6 +3047,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             if resource == 'students':
                 reg_no = str(body.get('regNo', '')).strip().upper()
                 name = str(body.get('name', '')).strip()
+                department = str(body.get('department', '')).strip()
+                batch_val = str(body.get('batch', '2024')).strip()
                 if not reg_no or not name:
                     conn.close()
                     self.send_json({"error": "Student registration number and name are required."}, status=400)
@@ -2814,6 +3062,11 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     self.send_json({"error": f"Registration number '{reg_no}' already exists."}, status=409)
                     return
                 c.execute(
+                    "SELECT id FROM subjects WHERE LOWER(department) = LOWER(?) AND LOWER(batch) = LOWER(?) ORDER BY code ASC",
+                    (department, batch_val),
+                )
+                auto_subject_ids = [r["id"] for r in c.fetchall()][:50]
+                c.execute(
                     """
                     UPDATE students SET reg_no = ?, name = ?, department = ?, section = ?, batch = ?, semester = ?, enrolled_subject_ids = ?
                     WHERE id = ?
@@ -2821,17 +3074,25 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                     (
                         reg_no,
                         name,
-                        body.get('department', ''),
+                        department,
                         body.get('section', 'Section A'),
-                        body.get('batch', '2024'),
+                        batch_val,
                         int(body.get('semester', 1)),
-                        json.dumps(body.get('enrolledSubjectIds', [])),
+                        json.dumps(auto_subject_ids),
                         resource_id,
                     )
                 )
                 conn.commit()
                 conn.close()
-                self.send_json({"id": resource_id, **body, "regNo": reg_no, "name": name})
+                self.send_json({
+                    "id": resource_id,
+                    **body,
+                    "regNo": reg_no,
+                    "name": name,
+                    "department": department,
+                    "batch": batch_val,
+                    "enrolledSubjectIds": auto_subject_ids,
+                })
                 return
 
             conn.close()
@@ -2841,8 +3102,7 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             forwarded = str(self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
             client_ip = forwarded or (self.client_address[0] if self.client_address else '')
             user_agent = str(self.headers.get('User-Agent') or '').strip()
-            req_email = str(body.get('requesterEmail') or self.headers.get('X-Admin-Email') or '').strip()
-            req_uid = str(body.get('requesterUid') or self.headers.get('X-Admin-Uid') or '').strip()
+            req_email, req_uid = self._resolve_verified_requester(body=body)
             conn = get_connection()
             try:
                 updated = update_admin_account(
@@ -2886,22 +3146,13 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
 
         if len(parts) == 4 and parts[0] == 'api' and parts[1] == 'admin' and parts[2] == 'accounts':
             account_id = parts[3]
-            body = self.parse_body()
+            body = self._safe_parse_body()
+            if body is None:
+                return
             forwarded = str(self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
             client_ip = forwarded or (self.client_address[0] if self.client_address else '')
             user_agent = str(self.headers.get('User-Agent') or '').strip()
-            req_email = str(
-                query.get('requesterEmail', [''])[0]
-                or body.get('requesterEmail')
-                or self.headers.get('X-Admin-Email')
-                or ''
-            ).strip()
-            req_uid = str(
-                query.get('requesterUid', [''])[0]
-                or body.get('requesterUid')
-                or self.headers.get('X-Admin-Uid')
-                or ''
-            ).strip()
+            req_email, req_uid = self._resolve_verified_requester(query=query, body=body)
             conn = get_connection()
             try:
                 deleted = delete_admin_account(
@@ -2978,6 +3229,8 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
             if resource in table_map:
                 table = table_map[resource]
                 c.execute(f"DELETE FROM {table} WHERE id = ?", (resource_id,))
+                if resource == 'subjects':
+                    self._sync_students_enrolled_subjects(c)
                 conn.commit()
                 conn.close()
                 self.send_json({"success": True, "deletedId": resource_id})

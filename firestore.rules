@@ -41,6 +41,15 @@ service cloud.firestore {
       );
     }
 
+    function isActiveAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedAccount()
+        && exists(/databases/$(database)/documents/administrators/$(request.auth.uid))
+        && get(/databases/$(database)/documents/administrators/$(request.auth.uid)).data.status == 'active'
+        && get(/databases/$(database)/documents/administrators/$(request.auth.uid)).data.role in ['super_admin', 'admin']
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -177,7 +186,8 @@ service cloud.firestore {
 
     function isValidSchedule(data) {
       return data.keys().hasAll(['id', 'schedule', 'bestFitness', 'history', 'conflicts', 'convergedAtGeneration', 'executionTimeMs', 'scope', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'schedule', 'bestFitness', 'history', 'conflicts', 'convergedAtGeneration', 'executionTimeMs', 'scope', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schedule', 'bestFitness', 'history', 'conflicts', 'convergedAtGeneration', 'executionTimeMs', 'scope', 'isConfirmed', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'])
+        && (!('isConfirmed' in data) || data.isConfirmed is bool)
         && isValidId(data.id)
         && data.schedule is list
         && data.schedule.size() <= 1000
@@ -326,264 +336,273 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidSystemSetting(data) {
+      return data.keys().hasAll(['id', 'payload', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'payload', 'updatedBy', 'updatedAt'])
+        && isValidId(data.id)
+        && data.payload is map
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
     // Departments
     match /departments/{deptId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(deptId);
-      allow create: if isVerifiedAccount() && isValidId(deptId)
+      allow get: if isActiveAdmin() && isValidId(deptId);
+      allow create: if isActiveAdmin() && isValidId(deptId)
         && isValidDepartment(incoming())
         && incoming().id == deptId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(deptId)
+      allow update: if isActiveAdmin() && isValidId(deptId)
         && isValidDepartment(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(deptId);
+      allow delete: if isActiveAdmin() && isValidId(deptId);
     }
 
     // Batches
     match /batches/{batchId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(batchId);
-      allow create: if isVerifiedAccount() && isValidId(batchId)
+      allow get: if isActiveAdmin() && isValidId(batchId);
+      allow create: if isActiveAdmin() && isValidId(batchId)
         && isValidBatch(incoming())
         && incoming().id == batchId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(batchId)
+      allow update: if isActiveAdmin() && isValidId(batchId)
         && isValidBatch(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(batchId);
+      allow delete: if isActiveAdmin() && isValidId(batchId);
     }
 
     // Sections
     match /sections/{sectionId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(sectionId);
-      allow create: if isVerifiedAccount() && isValidId(sectionId)
+      allow get: if isActiveAdmin() && isValidId(sectionId);
+      allow create: if isActiveAdmin() && isValidId(sectionId)
         && isValidSection(incoming())
         && incoming().id == sectionId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(sectionId)
+      allow update: if isActiveAdmin() && isValidId(sectionId)
         && isValidSection(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['department', 'name', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(sectionId);
+      allow delete: if isActiveAdmin() && isValidId(sectionId);
     }
 
     // Subjects
     match /subjects/{subjectId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(subjectId);
-      allow create: if isVerifiedAccount() && isValidId(subjectId)
+      allow get: if isActiveAdmin() && isValidId(subjectId);
+      allow create: if isActiveAdmin() && isValidId(subjectId)
         && isValidSubject(incoming())
         && incoming().id == subjectId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(subjectId)
+      allow update: if isActiveAdmin() && isValidId(subjectId)
         && isValidSubject(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'department', 'batch', 'section', 'semester', 'enrolledCount', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(subjectId);
+      allow delete: if isActiveAdmin() && isValidId(subjectId);
     }
 
     // Halls
     match /halls/{hallId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(hallId);
-      allow create: if isVerifiedAccount() && isValidId(hallId)
+      allow get: if isActiveAdmin() && isValidId(hallId);
+      allow create: if isActiveAdmin() && isValidId(hallId)
         && isValidHall(incoming())
         && incoming().id == hallId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(hallId)
+      allow update: if isActiveAdmin() && isValidId(hallId)
         && isValidHall(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['hallNumber', 'building', 'capacity', 'available', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(hallId);
+      allow delete: if isActiveAdmin() && isValidId(hallId);
     }
 
     // Faculty
     match /faculty/{facultyId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(facultyId);
-      allow create: if isVerifiedAccount() && isValidId(facultyId)
+      allow get: if isActiveAdmin() && isValidId(facultyId);
+      allow create: if isActiveAdmin() && isValidId(facultyId)
         && isValidFaculty(incoming())
         && incoming().id == facultyId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(facultyId)
+      allow update: if isActiveAdmin() && isValidId(facultyId)
         && isValidFaculty(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['employeeId', 'name', 'department', 'designation', 'email', 'phone', 'available', 'maxDuties', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(facultyId);
+      allow delete: if isActiveAdmin() && isValidId(facultyId);
     }
 
     // Students
     match /students/{studentId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(studentId);
-      allow create: if isVerifiedAccount() && isValidId(studentId)
+      allow get: if isActiveAdmin() && isValidId(studentId);
+      allow create: if isActiveAdmin() && isValidId(studentId)
         && isValidStudent(incoming())
         && incoming().id == studentId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(studentId)
+      allow update: if isActiveAdmin() && isValidId(studentId)
         && isValidStudent(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['regNo', 'name', 'department', 'section', 'batch', 'semester', 'enrolledSubjectIds', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(studentId);
+      allow delete: if isActiveAdmin() && isValidId(studentId);
     }
 
     // Subsections
     match /subsections/{subsectionId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(subsectionId);
-      allow create: if isVerifiedAccount() && isValidId(subsectionId)
+      allow get: if isActiveAdmin() && isValidId(subsectionId);
+      allow create: if isActiveAdmin() && isValidId(subsectionId)
         && isValidSubsection(incoming())
         && incoming().id == subsectionId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(subsectionId)
+      allow update: if isActiveAdmin() && isValidId(subsectionId)
         && isValidSubsection(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['department', 'subsectionCount', 'totalStudents', 'assignments', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(subsectionId);
+      allow delete: if isActiveAdmin() && isValidId(subsectionId);
     }
 
     // Schedules
     match /schedules/{scheduleId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(scheduleId);
-      allow create: if isVerifiedAccount() && isValidId(scheduleId)
+      allow get: if isActiveAdmin() && isValidId(scheduleId);
+      allow create: if isActiveAdmin() && isValidId(scheduleId)
         && isValidSchedule(incoming())
         && incoming().id == scheduleId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(scheduleId)
+      allow update: if isActiveAdmin() && isValidId(scheduleId)
         && isValidSchedule(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['schedule', 'bestFitness', 'history', 'conflicts', 'convergedAtGeneration', 'executionTimeMs', 'scope', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(scheduleId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['schedule', 'bestFitness', 'history', 'conflicts', 'convergedAtGeneration', 'executionTimeMs', 'scope', 'isConfirmed', 'updatedBy', 'updatedAt']);
+      allow delete: if isActiveAdmin() && isValidId(scheduleId);
     }
 
     // Timetables
     match /timetables/{timetableId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(timetableId);
-      allow create: if isVerifiedAccount() && isValidId(timetableId)
+      allow get: if isActiveAdmin() && isValidId(timetableId);
+      allow create: if isActiveAdmin() && isValidId(timetableId)
         && isValidTimetable(incoming())
         && incoming().id == timetableId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(timetableId)
+      allow update: if isActiveAdmin() && isValidId(timetableId)
         && isValidTimetable(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['scheduleId', 'entries', 'scope', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(timetableId);
+      allow delete: if isActiveAdmin() && isValidId(timetableId);
     }
 
     // Conflict Reports
     match /conflictReports/{reportId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(reportId);
-      allow create: if isVerifiedAccount() && isValidId(reportId)
+      allow get: if isActiveAdmin() && isValidId(reportId);
+      allow create: if isActiveAdmin() && isValidId(reportId)
         && isValidConflictReport(incoming())
         && incoming().id == reportId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(reportId)
+      allow update: if isActiveAdmin() && isValidId(reportId)
         && isValidConflictReport(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['scheduleId', 'studentClashes', 'invigilatorConflicts', 'capacityViolations', 'hallDoubleBookings', 'totalHardViolations', 'utilizationRate', 'workloadStdDev', 'flaggedItems', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(reportId);
+      allow delete: if isActiveAdmin() && isValidId(reportId);
     }
 
     // Hall Allocations
     match /hallAllocations/{allocationId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(allocationId);
-      allow create: if isVerifiedAccount() && isValidId(allocationId)
+      allow get: if isActiveAdmin() && isValidId(allocationId);
+      allow create: if isActiveAdmin() && isValidId(allocationId)
         && isValidHallAllocation(incoming())
         && incoming().id == allocationId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(allocationId)
+      allow update: if isActiveAdmin() && isValidId(allocationId)
         && isValidHallAllocation(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['examDate', 'session', 'selectedDepartments', 'targetMode', 'customTargetPerDept', 'totalStudents', 'totalAllocated', 'hallsRequired', 'remainingAvailableCapacity', 'hallSummaries', 'allocations', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(allocationId);
+      allow delete: if isActiveAdmin() && isValidId(allocationId);
     }
 
     // Optimization Runs
     match /optimizationRuns/{runId} {
       allow list: if isVerifiedAccount();
-      allow get: if isVerifiedAccount() && isValidId(runId);
-      allow create: if isVerifiedAccount() && isValidId(runId)
+      allow get: if isActiveAdmin() && isValidId(runId);
+      allow create: if isActiveAdmin() && isValidId(runId)
         && isValidOptimizationRun(incoming())
         && incoming().id == runId
         && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedAccount() && isValidId(runId)
+      allow update: if isActiveAdmin() && isValidId(runId)
         && isValidOptimizationRun(incoming())
         && incoming().id == existing().id
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['scheduleId', 'scope', 'executionMode', 'status', 'bestFitness', 'convergedAtGeneration', 'executionTimeMs', 'populationSize', 'generations', 'mutationRate', 'crossoverRate', 'constraintConfig', 'conflicts', 'constraintReport', 'updatedBy', 'updatedAt']);
-      allow delete: if isVerifiedAccount() && isValidId(runId);
+      allow delete: if isActiveAdmin() && isValidId(runId);
     }
 
     // System bootstrap & connection state
@@ -639,6 +658,17 @@ service cloud.firestore {
         && incoming().createdBy == request.auth.uid
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
+    }
+
+    // System Settings (GA Config & Scheduling Policy)
+    match /settings/{settingId} {
+      allow get: if isActiveAdmin() && isValidId(settingId);
+      allow list: if isVerifiedAccount();
+      allow create, update: if isActiveAdmin() && isValidId(settingId)
+        && isValidSystemSetting(incoming())
+        && incoming().id == settingId
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(settingId);
     }
   }
 }

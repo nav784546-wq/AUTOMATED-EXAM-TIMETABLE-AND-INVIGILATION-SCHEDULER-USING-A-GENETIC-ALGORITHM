@@ -403,6 +403,12 @@ function normalizeCandidateRecords(scheduleData = [], departmentData = [], optio
 
     if (!isRecordInExportScope(department, options)) continue;
 
+    const batchFilter = String(options?.academicBatch || '').trim();
+    const resolvedBatch = String(item.batch || item.academicYear || matchedSubject?.batch || '').trim();
+    if (batchFilter && batchFilter.toUpperCase() !== 'ALL') {
+      if (!resolvedBatch || resolvedBatch.toLowerCase() !== batchFilter.toLowerCase()) continue;
+    }
+
     const subjectCode = String(item.subjectCode || matchedSubject?.code || '').trim();
     const subjectName = String(
       item.subjectName || item.subject || matchedSubject?.name || ''

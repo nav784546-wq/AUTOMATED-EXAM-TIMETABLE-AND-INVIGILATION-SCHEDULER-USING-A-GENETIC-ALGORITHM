@@ -12,6 +12,7 @@ import {
 import { BarChart3, FilterX } from 'lucide-react';
 import {
   buildDepartmentExamDistribution,
+  getAvailableBatches,
   getAvailableSemesters,
 } from '../utils/dashboardMetrics.js';
 
@@ -46,25 +47,56 @@ export const DashboardWidget = ({
   schedule = [],
   departments = [],
   subjects = [],
+  batches = [],
   selectedDepartment: controlledDepartment,
   onSelectDepartment,
+  selectedSemester: controlledSemester,
+  onSelectSemester,
+  selectedBatch: controlledBatch,
+  onSelectBatch,
 }) => {
   const semesters = useMemo(
     () => getAvailableSemesters({ schedule, subjects }),
     [schedule, subjects]
   );
 
-  const [selectedSemester, setSelectedSemester] = useState('ALL');
-  const [localDepartment, setLocalDepartment] = useState('ALL');
+  const availableBatches = useMemo(
+    () => getAvailableBatches({ schedule, subjects, batches }),
+    [schedule, subjects, batches]
+  );
 
+  const [localSemester, setLocalSemester] = useState('ALL');
+  const [localDepartment, setLocalDepartment] = useState('ALL');
+  const [localBatch, setLocalBatch] = useState('ALL');
+
+  const selectedSemester =
+    controlledSemester !== undefined ? controlledSemester : localSemester;
   const selectedDepartment =
     controlledDepartment !== undefined ? controlledDepartment : localDepartment;
+  const selectedBatch =
+    controlledBatch !== undefined ? controlledBatch : localBatch;
+
+  const setSelectedSemester = (nextSem) => {
+    if (onSelectSemester) {
+      onSelectSemester(nextSem);
+    } else {
+      setLocalSemester(nextSem);
+    }
+  };
 
   const setDepartment = (nextDept) => {
     if (onSelectDepartment) {
       onSelectDepartment(nextDept);
     } else {
       setLocalDepartment(nextDept);
+    }
+  };
+
+  const setSelectedBatch = (nextBatch) => {
+    if (onSelectBatch) {
+      onSelectBatch(nextBatch);
+    } else {
+      setLocalBatch(nextBatch);
     }
   };
 
@@ -80,8 +112,9 @@ export const DashboardWidget = ({
         departments,
         subjects,
         semester: selectedSemester,
+        batch: selectedBatch,
       }),
-    [schedule, departments, subjects, selectedSemester]
+    [schedule, departments, subjects, selectedSemester, selectedBatch]
   );
 
   const totalExamsInView = useMemo(
@@ -116,7 +149,7 @@ export const DashboardWidget = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+          <p className="text-xs text-slate-600 mt-1 flex flex-wrap items-center gap-2">
             <span>
               {selectedSemester === 'ALL'
                 ? 'Current Academic Semester (All Terms)'
@@ -131,7 +164,7 @@ export const DashboardWidget = ({
               {activeDeptsWithExams} active department{activeDeptsWithExams === 1 ? '' : 's'}
             </span>
             <span aria-hidden="true">·</span>
-            <span className="text-slate-500">Click any bar to filter heatmap &amp; table</span>
+            <span className="text-slate-600">Click any bar to filter heatmap &amp; table</span>
           </p>
         </div>
 
@@ -146,6 +179,23 @@ export const DashboardWidget = ({
               <FilterX className="w-3.5 h-3.5" />
               Clear Department Filter
             </button>
+          )}
+
+          {availableBatches.length > 0 && (
+            <select
+              value={selectedBatch}
+              onChange={(e) => setSelectedBatch(e.target.value)}
+              aria-label="Filter dashboard by academic batch"
+              data-testid="dashboard-batch-filter"
+              className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg bg-white text-slate-800 font-mono"
+            >
+              <option value="ALL">All Batches</option>
+              {availableBatches.map((b) => (
+                <option key={b} value={b}>
+                  Batch {b}
+                </option>
+              ))}
+            </select>
           )}
 
           <div
@@ -260,13 +310,34 @@ export const DashboardWidget = ({
             </ResponsiveContainer>
           </div>
 
+          {/* Screen-reader accessible fallback summary table for chart values */}
+          <table className="sr-only">
+            <caption>Scheduled Exams Distribution by Department</caption>
+            <thead>
+              <tr>
+                <th scope="col">Department</th>
+                <th scope="col">Scheduled Exams</th>
+                <th scope="col">Enrolled Students</th>
+              </tr>
+            </thead>
+            <tbody>
+              {chartData.map((entry) => (
+                <tr key={entry.department}>
+                  <td>{entry.department}</td>
+                  <td>{entry.scheduledExams}</td>
+                  <td>{entry.enrolledStudents}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
           {/* Keyboard-accessible department selector strip matching chart bars */}
           <div
             className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-xs"
             role="group"
             aria-label="Filter dashboard by department"
           >
-            <span className="text-slate-500 font-medium mr-1">Quick Select:</span>
+            <span className="text-slate-600 font-medium mr-1">Quick Select:</span>
             {chartData.map((entry) => {
               const active = selectedDepartment === entry.department;
               return (

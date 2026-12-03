@@ -82,6 +82,12 @@ export async function testFirestoreConnection() {
   }
 }
 
+function warnMirrorError(context) {
+  return (err) => {
+    console.warn('[Sync mirror]', context, err?.message || err);
+  };
+}
+
 function isFirestoreActive() {
   return Boolean(auth.currentUser);
 }
@@ -92,6 +98,32 @@ function requireUid() {
     throw new Error('Authentication required for Firestore write.');
   }
   return uid;
+}
+
+async function fetchSettingDoc(settingId) {
+  try {
+    const snap = await getDoc(doc(db, 'settings', settingId));
+    if (!snap.exists()) return null;
+    return snap.data()?.payload || null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveSettingDoc(settingId, payload) {
+  const uid = requireUid();
+  const cleanPayload = stripUndefinedDeep(payload || {});
+  try {
+    await setDoc(doc(db, 'settings', settingId), {
+      id: settingId,
+      payload: cleanPayload,
+      updatedBy: uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `settings/${settingId}`);
+  }
+  return cleanPayload;
 }
 
 async function commitChunkedOperations(ops, errorOpType, errorPath) {
@@ -319,7 +351,10 @@ export const persistenceService = {
         latestScheduleDoc,
         latestConflictReport,
         optimizationRuns,
-        gaConfig,
+        firestoreGaConfig,
+        firestorePolicy,
+        backendGaConfig,
+        backendPolicy,
       ] = await Promise.all([
         fetchCollection('departments'),
         fetchCollection('batches'),
@@ -333,7 +368,10 @@ export const persistenceService = {
         fetchLatestDoc('schedules'),
         fetchLatestDoc('conflictReports'),
         fetchRecentDocs('optimizationRuns', 25),
+        fetchSettingDoc('gaConfig'),
+        fetchSettingDoc('schedulingPolicy'),
         api.getGAConfig().catch(() => null),
+        api.getSchedulingPolicy().catch(() => null),
       ]);
 
       departments.sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -344,6 +382,9 @@ export const persistenceService = {
       faculty.sort((a, b) => String(a.name).localeCompare(String(b.name)));
       students.sort((a, b) => String(a.regNo).localeCompare(String(b.regNo)));
       hallAllocations.sort((a, b) => String(b.examDate || '').localeCompare(String(a.examDate || '')));
+
+      const resolvedGaConfig = firestoreGaConfig || backendGaConfig || null;
+      const resolvedPolicy = firestorePolicy || backendPolicy || null;
 
       return {
         storageMode: 'firestore',
@@ -357,7 +398,8 @@ export const persistenceService = {
         subsections,
         hallAllocations,
         optimizationRuns,
-        gaConfig: gaConfig ? normalizeGAParameters(gaConfig) : null,
+        schedulingPolicy: resolvedPolicy,
+        gaConfig: resolvedGaConfig ? normalizeGAParameters(resolvedGaConfig) : null,
         latestSchedule: latestScheduleDoc
           ? {
               scheduleId: latestScheduleDoc.id,
@@ -376,6 +418,7 @@ export const persistenceService = {
               convergedAtGeneration: Number(latestScheduleDoc.convergedAtGeneration || 0),
               executionTimeMs: Number(latestScheduleDoc.executionTimeMs || 0),
               scope: latestScheduleDoc.scope || 'ALL',
+              isConfirmed: Boolean(latestScheduleDoc.isConfirmed),
             }
           : null,
         latestConflictReport,
@@ -441,6 +484,7 @@ export const persistenceService = {
         convergedAtGeneration: Number(latestSchedRes.convergedAtGeneration || 0),
         executionTimeMs: Number(latestSchedRes.executionTimeMs || 0),
         scope: latestSchedRes.scope || 'ALL',
+        isConfirmed: Boolean(latestSchedRes.isConfirmed),
       };
     }
 
@@ -465,7 +509,22 @@ export const persistenceService = {
 
   async saveGAConfig(gaConfig) {
     const normalized = normalizeGAParameters(gaConfig);
+    if (isFirestoreActive()) {
+      await saveSettingDoc('gaConfig', normalized);
+      api.updateGAConfig(normalized).catch(warnMirrorError('updateGAConfig'));
+      return normalized;
+    }
     return await api.updateGAConfig(normalized);
+  },
+
+  async saveSchedulingPolicy(policy) {
+    const cleanPolicy = stripUndefinedDeep(policy || {});
+    if (isFirestoreActive()) {
+      await saveSettingDoc('schedulingPolicy', cleanPolicy);
+      api.updateSchedulingPolicy(cleanPolicy).catch(warnMirrorError('updateSchedulingPolicy'));
+      return cleanPolicy;
+    }
+    return await api.updateSchedulingPolicy(cleanPolicy);
   },
 
   // --- DEPARTMENTS ---
@@ -504,7 +563,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `departments/${id}`);
       }
-      api.createDepartment({ id, name: cleanName, initialSections }).catch(() => {});
+      api.createDepartment({ id, name: cleanName, initialSections }).catch(warnMirrorError('sqliteSync'));
       return { department: { id, name: cleanName }, sections: createdSections };
     }
 
@@ -566,7 +625,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `departments/${deptId}`);
       }
-      api.updateDepartment(deptId, { name: cleanNew }).catch(() => {});
+      api.updateDepartment(deptId, { name: cleanNew }).catch(warnMirrorError('sqliteSync'));
       return { id: deptId, name: cleanNew };
     }
 
@@ -585,7 +644,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `departments/${deptId}`);
       }
-      api.deleteDepartment(deptId).catch(() => {});
+      api.deleteDepartment(deptId).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -610,7 +669,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `batches/${id}`);
       }
-      api.createBatch({ id, name: cleanName }).catch(() => {});
+      api.createBatch({ id, name: cleanName }).catch(warnMirrorError('sqliteSync'));
       return { id, name: cleanName };
     }
 
@@ -650,7 +709,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `batches/${batchId}`);
       }
-      api.updateBatch(batchId, { name: cleanNew }).catch(() => {});
+      api.updateBatch(batchId, { name: cleanNew }).catch(warnMirrorError('sqliteSync'));
       return { id: batchId, name: cleanNew };
     }
 
@@ -664,7 +723,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `batches/${batchId}`);
       }
-      api.deleteBatch(batchId).catch(() => {});
+      api.deleteBatch(batchId).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -691,7 +750,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `sections/${id}`);
       }
-      api.createSection({ id, department: cleanDept, name: cleanName }).catch(() => {});
+      api.createSection({ id, department: cleanDept, name: cleanName }).catch(warnMirrorError('sqliteSync'));
       return { id, department: cleanDept, name: cleanName };
     }
 
@@ -731,7 +790,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `sections/${sectionId}`);
       }
-      api.updateSection(sectionId, { name: cleanNew }).catch(() => {});
+      api.updateSection(sectionId, { name: cleanNew }).catch(warnMirrorError('sqliteSync'));
       return { id: sectionId, department, name: cleanNew };
     }
 
@@ -745,7 +804,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `sections/${sectionId}`);
       }
-      api.deleteSection(sectionId).catch(() => {});
+      api.deleteSection(sectionId).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -769,7 +828,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `subjects/${id}`);
       }
-      api.createSubject(clean).catch(() => {});
+      api.createSubject(clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -790,7 +849,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `subjects/${id}`);
       }
-      api.updateSubject(id, clean).catch(() => {});
+      api.updateSubject(id, clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -804,7 +863,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `subjects/${id}`);
       }
-      api.deleteSubject(id).catch(() => {});
+      api.deleteSubject(id).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -828,7 +887,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `halls/${id}`);
       }
-      api.createHall(clean).catch(() => {});
+      api.createHall(clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -849,7 +908,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `halls/${id}`);
       }
-      api.updateHall(id, clean).catch(() => {});
+      api.updateHall(id, clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -863,7 +922,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `halls/${id}`);
       }
-      api.deleteHall(id).catch(() => {});
+      api.deleteHall(id).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -887,7 +946,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `faculty/${id}`);
       }
-      api.createFaculty(clean).catch(() => {});
+      api.createFaculty(clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -908,7 +967,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `faculty/${id}`);
       }
-      api.updateFaculty(id, clean).catch(() => {});
+      api.updateFaculty(id, clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -922,7 +981,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `faculty/${id}`);
       }
-      api.deleteFaculty(id).catch(() => {});
+      api.deleteFaculty(id).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
@@ -946,7 +1005,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `students/${id}`);
       }
-      api.createStudent(clean).catch(() => {});
+      api.createStudent(clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -967,7 +1026,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `students/${id}`);
       }
-      api.updateStudent(id, clean).catch(() => {});
+      api.updateStudent(id, clean).catch(warnMirrorError('sqliteSync'));
       return clean;
     }
 
@@ -981,11 +1040,34 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `students/${id}`);
       }
-      api.deleteStudent(id).catch(() => {});
+      api.deleteStudent(id).catch(warnMirrorError('sqliteSync'));
       return;
     }
 
     await api.deleteStudent(id);
+  },
+
+  async batchUpdateStudentEnrollments(changedStudents = []) {
+    if (!Array.isArray(changedStudents) || changedStudents.length === 0) return;
+    const normalized = changedStudents.map((stu) => normalizeStudentDoc(stu));
+    if (isFirestoreActive()) {
+      const uid = requireUid();
+      const ops = normalized.map((stu) => ({
+        type: 'update',
+        ref: doc(db, 'students', stu.id),
+        data: {
+          enrolledSubjectIds: stu.enrolledSubjectIds,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        },
+      }));
+      await commitChunkedOperations(ops, OperationType.UPDATE, 'students');
+      return;
+    }
+
+    await Promise.all(
+      normalized.map((stu) => api.updateStudent(stu.id, stu).catch(warnMirrorError('sqliteSync')))
+    );
   },
 
   // --- SUBSECTION DIVISION ---
@@ -1024,7 +1106,7 @@ export const persistenceService = {
         },
       });
       await commitChunkedOperations(ops, OperationType.WRITE, `subsections/${subId}`);
-      api.divideSubsections(department, subsectionCount, true).catch(() => {});
+      api.divideSubsections(department, subsectionCount, true).catch(warnMirrorError('sqliteSync'));
       return { id: subId, department, subsectionCount, totalStudents: assignedStudents.length, assignments };
     }
 
@@ -1070,6 +1152,7 @@ export const persistenceService = {
         conflicts: gaResult?.conflicts || {},
         gaResult,
         scope,
+        isConfirmed: false,
         uid,
         timestampToken: serverTimestamp(),
         schedExists: Boolean(schedSnap?.exists()),
@@ -1114,8 +1197,8 @@ export const persistenceService = {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      api.saveSchedule({ ...gaResult, scheduleId, scope }).catch(() => {});
-      api.saveOptimizationRun(clientRun).catch(() => {});
+      api.saveSchedule({ ...gaResult, scheduleId, scope, isConfirmed: false }).catch(warnMirrorError('saveSchedule'));
+      api.saveOptimizationRun(clientRun).catch(warnMirrorError('saveOptimizationRun'));
       return { scheduleId, timetableId, reportId, optimizationRun: clientRun };
     }
 
@@ -1129,9 +1212,108 @@ export const persistenceService = {
       uid: 'local',
       timestampToken: new Date().toISOString(),
     });
-    await api.saveSchedule({ ...gaResult, scheduleId, scope });
-    const savedRun = await api.saveOptimizationRun(runDoc).catch(() => runDoc);
+    await api.saveSchedule({ ...gaResult, scheduleId, scope, isConfirmed: false });
+    const savedRun = await api.saveOptimizationRun(runDoc).catch((err) => {
+      warnMirrorError('saveOptimizationRun')(err);
+      return runDoc;
+    });
     return { scheduleId, timetableId, reportId, optimizationRun: savedRun };
+  },
+
+  async finalizeSchedule(
+    scheduleId,
+    {
+      schedule = [],
+      history = [],
+      conflicts = {},
+      bestFitness = 0,
+      convergedAtGeneration = 0,
+      executionTimeMs = 0,
+      scope = 'ALL',
+      policy = {},
+      allowOverride = false,
+    } = {}
+  ) {
+    const targetId = scheduleId || generateSafeId('sched');
+    const timetableId = `tt-${targetId}`;
+    const reportId = generateSafeId('rep');
+    const gaPayload = {
+      scheduleId: targetId,
+      schedule,
+      history,
+      conflicts,
+      bestFitness,
+      convergedAtGeneration,
+      executionTimeMs,
+      scope,
+      policy,
+      strictValidation: true,
+      allowOverride: Boolean(allowOverride),
+      isConfirmed: true,
+    };
+
+    if (isFirestoreActive()) {
+      const uid = requireUid();
+      const schedRef = doc(db, 'schedules', targetId);
+      const ttRef = doc(db, 'timetables', timetableId);
+
+      let schedSnap = null;
+      let ttSnap = null;
+      if (scheduleId) {
+        try {
+          schedSnap = await getDoc(schedRef);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, `schedules/${targetId}`);
+        }
+        try {
+          ttSnap = await getDoc(ttRef);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, `timetables/${timetableId}`);
+        }
+      }
+
+      const plan = buildScheduleMutationPlan({
+        scheduleId: targetId,
+        timetableId,
+        reportId,
+        schedule,
+        conflicts,
+        gaResult: gaPayload,
+        scope,
+        isConfirmed: true,
+        uid,
+        timestampToken: serverTimestamp(),
+        schedExists: Boolean(schedSnap?.exists()),
+        schedExistingData: schedSnap?.exists() ? schedSnap.data() : null,
+        ttExists: Boolean(ttSnap?.exists()),
+        ttExistingData: ttSnap?.exists() ? ttSnap.data() : null,
+      });
+
+      const batch = writeBatch(db);
+      if (plan.scheduleMutation.mode === 'update') {
+        batch.update(schedRef, plan.scheduleMutation.data);
+      } else {
+        batch.set(schedRef, plan.scheduleMutation.data);
+      }
+      if (plan.timetableMutation.mode === 'update') {
+        batch.update(ttRef, plan.timetableMutation.data);
+      } else {
+        batch.set(ttRef, plan.timetableMutation.data);
+      }
+      batch.set(doc(db, 'conflictReports', reportId), plan.conflictReportMutation.data);
+
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `schedules/${targetId}`);
+      }
+
+      api.saveSchedule(gaPayload).catch(warnMirrorError('finalizeSchedule'));
+      return { success: true, scheduleId: targetId, isConfirmed: true };
+    }
+
+    await api.saveSchedule(gaPayload);
+    return { success: true, scheduleId: targetId, isConfirmed: true };
   },
 
   async getScheduleById(scheduleId) {
@@ -1154,6 +1336,7 @@ export const persistenceService = {
         convergedAtGeneration: Number(d.convergedAtGeneration || 0),
         executionTimeMs: Number(d.executionTimeMs || 0),
         scope: d.scope || 'ALL',
+        isConfirmed: Boolean(d.isConfirmed),
       };
     }
 
@@ -1169,7 +1352,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `optimizationRuns/${runId}`);
       }
-      api.deleteOptimizationRun(runId).catch(() => {});
+      api.deleteOptimizationRun(runId).catch(warnMirrorError('deleteOptimizationRun'));
       return;
     }
     await api.deleteOptimizationRun(runId);
@@ -1219,6 +1402,7 @@ export const persistenceService = {
         conflicts,
         gaResult: null,
         scope: schedSnap?.exists() ? schedSnap.data()?.scope : 'ALL',
+        isConfirmed: false,
         uid,
         timestampToken: serverTimestamp(),
         schedExists: Boolean(schedSnap?.exists()),
@@ -1249,7 +1433,7 @@ export const persistenceService = {
       }
 
       if (updates) {
-        api.updateScheduledExam({ examId, ...updates, ...extraPayload }).catch(() => {});
+        api.updateScheduledExam({ examId, ...updates, ...extraPayload }).catch(warnMirrorError('updateScheduledExam'));
       }
       return {
         scheduleId: targetId,
@@ -1272,6 +1456,7 @@ export const persistenceService = {
       scheduleId: newSchedId,
       schedule: updatedSchedule,
       conflicts,
+      isConfirmed: false,
       ...extraPayload,
     });
     return { success: true, scheduleId: newSchedId, updatedSchedule, conflicts };
@@ -1294,7 +1479,7 @@ export const persistenceService = {
         options
       );
       if (Array.isArray(updatesList) && updatesList.length > 0) {
-        api.batchUpdateScheduledExams(updatesList, options).catch(() => {});
+        api.batchUpdateScheduledExams(updatesList, options).catch(warnMirrorError('batchUpdateScheduledExams'));
       }
       return res;
     }
@@ -1314,6 +1499,7 @@ export const persistenceService = {
       scheduleId: newSchedId,
       schedule: updatedSchedule,
       conflicts,
+      isConfirmed: false,
       ...(options?.allowOverride ? { allowOverride: true } : {}),
       ...(options?.policy ? { policy: options.policy } : {}),
     });
@@ -1338,6 +1524,7 @@ export const persistenceService = {
       scheduleId: newSchedId,
       schedule: updatedSchedule,
       conflicts,
+      isConfirmed: false,
     });
     return { success: true, scheduleId: newSchedId, updatedSchedule, conflicts };
   },
@@ -1361,7 +1548,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.CREATE, `conflictReports/${reportId}`);
       }
-      api.saveConflictReport({ scheduleId: targetSchedId, schedule, conflicts }).catch(() => {});
+      api.saveConflictReport({ scheduleId: targetSchedId, schedule, conflicts }).catch(warnMirrorError('saveConflictReport'));
       return { reportId };
     }
 
@@ -1508,7 +1695,7 @@ export const persistenceService = {
           handleFirestoreError(error, OperationType.CREATE, `hallAllocations/${allocId}`);
         }
       }
-      api.confirmHallAllocation(fullRecord).catch(() => {});
+      api.confirmHallAllocation(fullRecord).catch(warnMirrorError('confirmHallAllocation'));
       return fullRecord;
     }
 
@@ -1522,7 +1709,7 @@ export const persistenceService = {
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `hallAllocations/${id}`);
       }
-      api.deleteHallAllocation(id).catch(() => {});
+      api.deleteHallAllocation(id).catch(warnMirrorError('deleteHallAllocation'));
       return;
     }
 

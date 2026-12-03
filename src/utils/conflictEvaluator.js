@@ -196,6 +196,31 @@ export function resolveDepartmentIdentity(
   return { key: 'general', display: 'General' };
 }
 
+export function resolveCohortIdentity(
+  item = {},
+  departments = [],
+  subjectMap = null,
+  lookupCache = null
+) {
+  const dept = resolveDepartmentIdentity(item, departments, subjectMap, lookupCache);
+  const sub = item?.subjectId && subjectMap ? subjectMap.get(item.subjectId) : null;
+  const rawBatch = String(
+    item?.batch ?? item?.academicYear ?? sub?.batch ?? sub?.academicYear ?? ''
+  ).trim();
+  const normBatch = rawBatch
+    ? rawBatch.toLowerCase().replace(/^batch\s+/i, '').trim()
+    : '__unbatched__';
+  const batchDisplay = rawBatch || 'Unassigned';
+  return {
+    cohortKey: `${dept.key}::${normBatch}`,
+    departmentKey: dept.key,
+    department: dept.display,
+    rawBatch,
+    normBatch,
+    batch: batchDisplay,
+  };
+}
+
 function formatSubjectLabel(item = {}, subjectMap = null) {
   const sub = item?.subjectId && subjectMap ? subjectMap.get(item.subjectId) : null;
   const name = String(item?.subjectName || sub?.name || '').trim();
@@ -594,6 +619,98 @@ export function validateDepartmentIndependence(
   };
 }
 
+export function validateBatchSessionConsistency(
+  schedule = [],
+  { departments = [], subjects = [] } = {}
+) {
+  const subjectMap = new Map((subjects || []).filter((s) => s?.id).map((s) => [s.id, s]));
+  const lookup = buildDepartmentLookup(departments);
+  const byCohort = new Map();
+
+  for (let idx = 0; idx < (schedule || []).length; idx++) {
+    const item = schedule[idx];
+    if (!item || typeof item !== 'object') continue;
+    const shortSess = shortSessionLabel(item.session);
+    if (!shortSess || shortSess === 'SLOT') continue;
+
+    const cohort = resolveCohortIdentity(item, departments, subjectMap, lookup);
+    if (!byCohort.has(cohort.cohortKey)) {
+      byCohort.set(cohort.cohortKey, {
+        cohort,
+        entries: [],
+        sessionCounts: new Map(),
+      });
+    }
+    const bucket = byCohort.get(cohort.cohortKey);
+    bucket.entries.push({ idx, item, shortSess });
+    bucket.sessionCounts.set(shortSess, (bucket.sessionCounts.get(shortSess) || 0) + 1);
+  }
+
+  const violations = [];
+  const violatingExamIds = new Set();
+  const cohortSessions = [];
+
+  const sortedCohorts = Array.from(byCohort.values()).sort((a, b) => {
+    const dCmp = a.cohort.department.localeCompare(b.cohort.department);
+    if (dCmp !== 0) return dCmp;
+    return a.cohort.batch.localeCompare(b.cohort.batch);
+  });
+
+  for (const bucket of sortedCohorts) {
+    const { cohort, entries, sessionCounts } = bucket;
+    const distinctSessions = Array.from(sessionCounts.keys()).sort((a, b) => {
+      const rankDiff = sessionRank(a) - sessionRank(b);
+      return rankDiff !== 0 ? rankDiff : a.localeCompare(b);
+    });
+    const isConsistent = distinctSessions.length <= 1;
+
+    cohortSessions.push({
+      cohortKey: cohort.cohortKey,
+      departmentKey: cohort.departmentKey,
+      department: cohort.department,
+      batch: cohort.rawBatch || '',
+      batchLabel: cohort.batch,
+      sessions: distinctSessions,
+      sessionCounts: Object.fromEntries(sessionCounts.entries()),
+      consistentSession: isConsistent ? distinctSessions[0] || null : null,
+      isConsistent,
+      examCount: entries.length,
+    });
+
+    if (!isConsistent) {
+      const examIds = entries.map((e) => examUid(e.item, e.idx));
+      for (const eid of examIds) {
+        violatingExamIds.add(eid);
+      }
+      const batchSuffix = cohort.rawBatch ? ` (Batch ${cohort.rawBatch})` : '';
+      const breakdown = distinctSessions
+        .map((s) => `${s}: ${sessionCounts.get(s)}`)
+        .join(', ');
+
+      violations.push({
+        type: 'BATCH_SESSION_CONSISTENCY',
+        departmentKey: cohort.departmentKey,
+        department: cohort.department,
+        batch: cohort.rawBatch || '',
+        cohortKey: cohort.cohortKey,
+        examIds,
+        sessions: distinctSessions,
+        sessionCounts: Object.fromEntries(sessionCounts.entries()),
+        message: `Invalid Schedule: ${cohort.department}${batchSuffix} mixes examination sessions (${breakdown}). All subjects in the same department and batch must use a single consistent session (FN or AN).`,
+      });
+    }
+  }
+
+  return {
+    valid: violations.length === 0,
+    enabled: true,
+    violations,
+    violatingExamIds: Array.from(violatingExamIds).sort(),
+    count: violations.length,
+    cohortSessions,
+  };
+}
+
 export function validateCompleteExamTimetable(
   schedule = [],
   { departments = [], subjects = [], students = [], halls = [], faculty = [], policy = {} } = {}
@@ -613,6 +730,10 @@ export function validateCompleteExamTimetable(
     departments,
     subjects,
     policy: pol,
+  });
+  const batchSessionConsistency = validateBatchSessionConsistency(schedule, {
+    departments,
+    subjects,
   });
 
   const evaluated = evaluateScheduleConflicts(schedule, {
@@ -655,6 +776,7 @@ export function validateCompleteExamTimetable(
   }
 
   const violations = [
+    ...batchSessionConsistency.violations,
     ...oneExamPerDay.violations,
     ...minimumExamGap.violations,
     ...departmentIndependence.violations,
@@ -663,6 +785,7 @@ export function validateCompleteExamTimetable(
   const warnings = violations.map((v) => v.message).filter(Boolean);
   const violatingExamIds = Array.from(
     new Set([
+      ...batchSessionConsistency.violatingExamIds,
       ...oneExamPerDay.violatingExamIds,
       ...minimumExamGap.violatingExamIds,
       ...departmentIndependence.violatingExamIds,
@@ -672,7 +795,8 @@ export function validateCompleteExamTimetable(
             item.hasStudentClash ||
             item.hasInvigilatorConflict ||
             item.hasCapacityIssue ||
-            item.hasHallDoubleBooking
+            item.hasHallDoubleBooking ||
+            item.hasSessionConsistencyViolation
         )
         .map((item, idx) => examUid(item, idx)),
     ])
@@ -684,6 +808,7 @@ export function validateCompleteExamTimetable(
     isValid,
     canFinalize: isValid,
     policy: pol,
+    batchSessionConsistency,
     oneExamPerDay,
     minimumExamGap,
     departmentIndependence,
@@ -813,10 +938,15 @@ export function evaluateScheduleConflicts(
     subjects,
     policy: pol,
   });
+  const sessionConsistencyRes = validateBatchSessionConsistency(schedule, {
+    departments,
+    subjects,
+  });
 
   const sameDaySet = new Set(onePerDayRes.violatingExamIds);
   const gapSet = new Set(minGapRes.violatingExamIds);
   const indepSet = new Set(indepRes.violatingExamIds);
+  const sessionConsistencySet = new Set(sessionConsistencyRes.violatingExamIds);
 
   let studentClashes = 0;
   let invigilatorConflicts = 0;
@@ -850,6 +980,7 @@ export function evaluateScheduleConflicts(
     const hasDepartmentDateViolation = sameDaySet.has(uid);
     const hasDepartmentGapViolation = gapSet.has(uid);
     const hasDepartmentIndependenceViolation = indepSet.has(uid);
+    const hasSessionConsistencyViolation = sessionConsistencySet.has(uid);
 
     if (hasStudentClash) studentClashes += 1;
     if (hasDepartmentWarning) departmentWarnings += 1;
@@ -870,6 +1001,7 @@ export function evaluateScheduleConflicts(
       hasDepartmentDateViolation,
       hasDepartmentGapViolation,
       hasDepartmentIndependenceViolation,
+      hasSessionConsistencyViolation,
       clashPeers: clashPeersByIdx[idx],
     };
   });
@@ -877,7 +1009,9 @@ export function evaluateScheduleConflicts(
   const departmentSameDayViolations = onePerDayRes.count;
   const departmentGapViolations = minGapRes.count;
   const departmentIndependenceViolations = indepRes.count;
+  const sessionConsistencyViolations = sessionConsistencyRes.count;
   const validationWarnings = [
+    ...sessionConsistencyRes.violations.map((v) => v.message),
     ...onePerDayRes.violations.map((v) => v.message),
     ...minGapRes.violations.map((v) => v.message),
     ...indepRes.violations.map((v) => v.message),
@@ -890,7 +1024,8 @@ export function evaluateScheduleConflicts(
     hallDoubleBookings +
     departmentSameDayViolations +
     departmentGapViolations +
-    departmentIndependenceViolations;
+    departmentIndependenceViolations +
+    sessionConsistencyViolations;
 
   const utilizationRate =
     totalCapacity > 0
@@ -910,6 +1045,8 @@ export function evaluateScheduleConflicts(
       departmentSameDayViolations,
       departmentGapViolations,
       departmentIndependenceViolations,
+      sessionConsistencyViolations,
+      cohortSessionSummary: sessionConsistencyRes.cohortSessions,
       validationWarnings,
       departmentTimelines: minGapRes.departmentTimelines,
       totalHardViolations,

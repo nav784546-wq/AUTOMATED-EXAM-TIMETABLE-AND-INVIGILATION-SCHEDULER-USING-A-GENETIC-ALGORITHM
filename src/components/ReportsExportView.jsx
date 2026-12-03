@@ -8,29 +8,57 @@ import {
 import { downloadTimetablePDF } from '../utils/timetablePrintPdf.js';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
 import { PrintableTimetableView } from './PrintableTimetableView.jsx';
+import { filterScheduleByDepartmentAndBatch, resolveItemBatch } from '../utils/batchSubjectSync.js';
 
-export const ReportsExportView = ({ gaResult }) => {
+export const ReportsExportView = ({
+  gaResult,
+  departments = [],
+  batches = [],
+  subjects = [],
+  activeDepartmentFilter,
+  activeBatchFilter,
+}) => {
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('ALL');
-  const [batchFilter, setBatchFilter] = useState('ALL');
-  const [sectionFilter, setSectionFilter] = useState('ALL');
+  const [deptFilter, setDeptFilter] = useState(activeDepartmentFilter || 'ALL');
+  const [batchFilter, setBatchFilter] = useState(activeBatchFilter || 'ALL');
   const [dateFilter, setDateFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState('table'); // 'table' | 'print'
   const [exportFeedback, setExportFeedback] = useState(null);
 
+  React.useEffect(() => {
+    if (activeDepartmentFilter !== undefined) {
+      setDeptFilter(activeDepartmentFilter || 'ALL');
+    }
+  }, [activeDepartmentFilter]);
+
+  React.useEffect(() => {
+    if (activeBatchFilter !== undefined) {
+      setBatchFilter(activeBatchFilter || 'ALL');
+    }
+  }, [activeBatchFilter]);
+
   const schedule = gaResult.schedule || [];
+  const subjectById = useMemo(
+    () => new Map((subjects || []).map((s) => [s.id, s])),
+    [subjects]
+  );
 
   const availableDepts = useMemo(() => {
-    return Array.from(new Set(schedule.map((r) => r.department).filter(Boolean))).sort();
-  }, [schedule]);
+    const set = new Set(departments || []);
+    schedule.forEach((r) => {
+      if (r.department) set.add(r.department);
+    });
+    return Array.from(set).filter(Boolean).sort();
+  }, [departments, schedule]);
 
   const availableBatches = useMemo(() => {
-    return Array.from(new Set(schedule.map((r) => r.batch).filter(Boolean))).sort();
-  }, [schedule]);
-
-  const availableSections = useMemo(() => {
-    return Array.from(new Set(schedule.map((r) => r.section).filter(Boolean))).sort();
-  }, [schedule]);
+    const set = new Set(batches || []);
+    schedule.forEach((r) => {
+      const b = resolveItemBatch(r, subjectById);
+      if (b) set.add(b);
+    });
+    return Array.from(set).filter(Boolean).sort();
+  }, [batches, schedule, subjectById]);
 
   const availableDates = useMemo(() => {
     return Array.from(new Set(schedule.map((r) => r.date).filter(Boolean))).sort();
@@ -38,35 +66,39 @@ export const ReportsExportView = ({ gaResult }) => {
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return schedule.filter((row) => {
-      if (deptFilter !== 'ALL' && row.department !== deptFilter) return false;
-      if (batchFilter !== 'ALL' && row.batch && row.batch !== batchFilter) return false;
-      if (sectionFilter !== 'ALL' && row.section && row.section !== sectionFilter) return false;
+    const cohortScoped = filterScheduleByDepartmentAndBatch({
+      schedule,
+      subjects,
+      department: deptFilter,
+      batch: batchFilter,
+    });
+    return cohortScoped.filter((row) => {
       if (dateFilter !== 'ALL' && row.date !== dateFilter) return false;
       if (!q) return true;
       return (
-        row.subjectCode.toLowerCase().includes(q) ||
-        row.subjectName.toLowerCase().includes(q) ||
-        row.hallNumber.toLowerCase().includes(q) ||
-        row.invigilatorName.toLowerCase().includes(q) ||
-        row.department.toLowerCase().includes(q)
+        String(row.subjectCode || '').toLowerCase().includes(q) ||
+        String(row.subjectName || '').toLowerCase().includes(q) ||
+        String(row.hallNumber || '').toLowerCase().includes(q) ||
+        String(row.invigilatorName || '').toLowerCase().includes(q) ||
+        String(row.department || '').toLowerCase().includes(q) ||
+        String(resolveItemBatch(row, subjectById) || '').toLowerCase().includes(q)
       );
     });
-  }, [schedule, search, deptFilter, batchFilter, sectionFilter, dateFilter]);
+  }, [schedule, subjects, subjectById, search, deptFilter, batchFilter, dateFilter]);
 
   return (
     <div className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 no-print">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <div className="relative w-full sm:w-56">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search course, hall, invigilator..."
               aria-label="Search timetable report"
-              className="pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-52 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              className="pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg w-full focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
 
@@ -96,21 +128,6 @@ export const ReportsExportView = ({ gaResult }) => {
             {availableBatches.map((b) => (
               <option key={b} value={b}>
                 Batch {b}
-              </option>
-            ))}
-          </select>
-
-          {/* Section Filter */}
-          <select
-            value={sectionFilter}
-            onChange={(e) => setSectionFilter(e.target.value)}
-            aria-label="Filter by section"
-            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="ALL">All Sections</option>
-            {availableSections.map((s) => (
-              <option key={s} value={s}>
-                {s}
               </option>
             ))}
           </select>
@@ -267,7 +284,6 @@ export const ReportsExportView = ({ gaResult }) => {
             setSearch('');
             setDeptFilter('ALL');
             setBatchFilter('ALL');
-            setSectionFilter('ALL');
             setDateFilter('ALL');
           }}
         />
@@ -279,7 +295,7 @@ export const ReportsExportView = ({ gaResult }) => {
             <h2 className="text-base font-semibold text-slate-900">
               Examination Timetable &amp; Invigilation Duty Report
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-600 mt-0.5">
               Showing {filteredRows.length} of {schedule.length} scheduled examinations · Utilization{' '}
               <span className="font-mono tabular-nums">{gaResult.conflicts?.utilizationRate || 0}%</span>
             </p>
@@ -290,24 +306,23 @@ export const ReportsExportView = ({ gaResult }) => {
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 font-medium text-slate-600">
-                <th className="py-3 px-4">Date</th>
-                <th className="py-3 px-4">Session</th>
-                <th className="py-3 px-4">Course Code</th>
+                <th className="py-3 px-4 whitespace-nowrap">Date</th>
+                <th className="py-3 px-4 whitespace-nowrap">Session</th>
+                <th className="py-3 px-4 whitespace-nowrap">Course Code</th>
                 <th className="py-3 px-4">Subject Name</th>
                 <th className="py-3 px-4">Department</th>
-                <th className="py-3 px-4">Year / Batch</th>
-                <th className="py-3 px-4">Section</th>
-                <th className="py-3 px-4 text-right">Students</th>
-                <th className="py-3 px-4">Hall</th>
-                <th className="py-3 px-4 text-right">Capacity</th>
+                <th className="py-3 px-4 whitespace-nowrap">Year / Batch</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Students</th>
+                <th className="py-3 px-4 whitespace-nowrap">Hall</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Capacity</th>
                 <th className="py-3 px-4">Invigilator</th>
-                <th className="py-3 px-4">Status</th>
+                <th className="py-3 px-4 whitespace-nowrap">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-8 text-center text-slate-400">
+                  <td colSpan={11} className="py-8 text-center text-slate-600">
                     No scheduled examinations match the selected filters.
                   </td>
                 </tr>
@@ -326,21 +341,20 @@ export const ReportsExportView = ({ gaResult }) => {
                         {row.session}
                       </span>
                     </td>
-                    <td className="py-3 px-4 font-mono text-slate-600">{row.subjectCode}</td>
+                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">{row.subjectCode}</td>
                     <td className="py-3 px-4 font-medium text-slate-900">{row.subjectName}</td>
                     <td className="py-3 px-4 text-slate-700">{row.department}</td>
-                    <td className="py-3 px-4 text-slate-600">{row.batch || '—'}</td>
-                    <td className="py-3 px-4 text-slate-600">{row.section || '—'}</td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-slate-900">
+                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{row.batch || '—'}</td>
+                    <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
                       {row.enrolledCount}
                     </td>
-                    <td className="py-3 px-4 font-medium text-slate-800">{row.hallNumber}</td>
-                    <td className="py-3 px-4 text-right font-mono text-slate-600">{row.hallCapacity}</td>
+                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">{row.hallNumber}</td>
+                    <td className="py-3 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{row.hallCapacity}</td>
                     <td className="py-3 px-4">
                       <span className="font-medium text-slate-900">{row.invigilatorName}</span>
-                      <span className="text-slate-400"> ({row.invigilatorDept})</span>
+                      <span className="text-slate-600"> ({row.invigilatorDept})</span>
                     </td>
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-4 whitespace-nowrap">
                       {row.hasStudentClash || row.hasInvigilatorConflict || row.hasCapacityIssue || row.hasHallDoubleBooking ? (
                         <span className="inline-flex items-center gap-1 text-red-700 font-medium">Conflict</span>
                       ) : (

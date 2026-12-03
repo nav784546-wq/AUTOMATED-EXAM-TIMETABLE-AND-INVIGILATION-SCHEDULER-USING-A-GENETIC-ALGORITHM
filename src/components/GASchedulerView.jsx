@@ -4,17 +4,13 @@ import {
   AlertTriangle,
   Building2,
   BookOpen,
-  Layers,
   Users,
-  Calendar,
   SlidersHorizontal,
   RotateCcw,
   Trash2,
   History,
 } from 'lucide-react';
-import { SingleDaySubjectSelector } from './SingleDaySubjectSelector.jsx';
 import { GAConfigurationPanel } from './GAConfigurationPanel.jsx';
-import { validateSingleDaySelections } from '../utils/singleDaySelection.js';
 import { DEFAULT_CONSTRAINT_CONFIG } from '../utils/geneticAlgorithm.js';
 import { DEFAULT_GA_PARAMETERS } from '../utils/gaConfig.js';
 
@@ -36,14 +32,6 @@ export const GASchedulerView = ({
   subjects = [],
   students = [],
   batches = ['2023', '2024', '2025'],
-  sectionsByDept = {},
-  singleDaySelections = {},
-  onChangeSingleDaySelections,
-  singleDayDate = '2026-11-16',
-  onChangeSingleDayDate,
-  singleDaySession = 'BOTH',
-  onChangeSingleDaySession,
-  onFinalizeSingleDaySchedule,
 }) => {
   const [busyRunId, setBusyRunId] = useState(null);
   const constraintConfig = {
@@ -61,12 +49,6 @@ export const GASchedulerView = ({
     });
   };
   const isSelectedScope = config.scope === 'SELECTED';
-  const isSingleDayScope = config.scope === 'SINGLE_DAY';
-
-  const singleDayValidation = useMemo(
-    () => validateSingleDaySelections(departments, subjects, singleDaySelections),
-    [departments, subjects, singleDaySelections]
-  );
 
   const selectedDepts = useMemo(() => {
     return Array.isArray(config.selectedDepartments) ? config.selectedDepartments : [];
@@ -76,43 +58,37 @@ export const GASchedulerView = ({
     return Array.isArray(config.selectedCourses) ? config.selectedCourses : [];
   }, [config.selectedCourses]);
 
-  const selectedSections = useMemo(() => {
-    return Array.isArray(config.selectedSections) ? config.selectedSections : [];
-  }, [config.selectedSections]);
-
   const selectedBatches = useMemo(() => {
     return Array.isArray(config.selectedBatches) ? config.selectedBatches : [];
   }, [config.selectedBatches]);
 
-  // Available subjects matching selected departments
+  // Available subjects matching selected departments and batches
   const availableSubjects = useMemo(() => {
-    if (selectedDepts.length === 0) return subjects;
-    const deptSet = new Set(selectedDepts);
-    return subjects.filter((s) => deptSet.has(s.department));
-  }, [subjects, selectedDepts]);
-
-  // Available sections matching selected departments
-  const availableSections = useMemo(() => {
-    const list = new Set();
-    const depts = selectedDepts.length > 0 ? selectedDepts : departments;
-    for (const d of depts) {
-      const secs = sectionsByDept[d] || ['Section A', 'Section B'];
-      secs.forEach((s) => list.add(s));
-    }
-    return Array.from(list);
-  }, [selectedDepts, departments, sectionsByDept]);
+    const hasDepts = selectedDepts.length > 0;
+    const hasBatches = selectedBatches.length > 0;
+    const deptSet = hasDepts ? new Set(selectedDepts) : null;
+    const batchSet = hasBatches ? new Set(selectedBatches) : null;
+    return subjects.filter((s) => {
+      if (deptSet && !deptSet.has(s.department)) return false;
+      if (batchSet && !batchSet.has(s.batch)) return false;
+      return true;
+    });
+  }, [subjects, selectedDepts, selectedBatches]);
 
   // Filtered student count
   const matchingStudentsCount = useMemo(() => {
-    if (!isSelectedScope || selectedDepts.length === 0) return students.length;
-    const deptSet = new Set(selectedDepts);
+    if (!isSelectedScope) return students.length;
+    const hasDepts = selectedDepts.length > 0;
+    const hasBatches = selectedBatches.length > 0;
+    if (!hasDepts && !hasBatches) return students.length;
+    const deptSet = hasDepts ? new Set(selectedDepts) : null;
+    const batchSet = hasBatches ? new Set(selectedBatches) : null;
     return students.filter((st) => {
-      if (!deptSet.has(st.department)) return false;
-      if (selectedBatches.length > 0 && !selectedBatches.includes(st.batch)) return false;
-      if (selectedSections.length > 0 && !selectedSections.includes(st.section)) return false;
+      if (deptSet && !deptSet.has(st.department)) return false;
+      if (batchSet && !batchSet.has(st.batch)) return false;
       return true;
     }).length;
-  }, [isSelectedScope, selectedDepts, selectedBatches, selectedSections, students]);
+  }, [isSelectedScope, selectedDepts, selectedBatches, students]);
 
   // Toggle department
   const toggleDepartment = (dept) => {
@@ -122,6 +98,7 @@ export const GASchedulerView = ({
     onChangeConfig({
       ...config,
       selectedDepartments: next,
+      selectedCourses: [],
     });
   };
 
@@ -129,6 +106,7 @@ export const GASchedulerView = ({
     onChangeConfig({
       ...config,
       selectedDepartments: [...departments],
+      selectedCourses: [],
     });
   };
 
@@ -136,6 +114,7 @@ export const GASchedulerView = ({
     onChangeConfig({
       ...config,
       selectedDepartments: [],
+      selectedCourses: [],
     });
   };
 
@@ -150,17 +129,6 @@ export const GASchedulerView = ({
     });
   };
 
-  // Toggle section
-  const toggleSection = (sec) => {
-    const next = selectedSections.includes(sec)
-      ? selectedSections.filter((s) => s !== sec)
-      : [...selectedSections, sec];
-    onChangeConfig({
-      ...config,
-      selectedSections: next,
-    });
-  };
-
   // Toggle batch
   const toggleBatch = (b) => {
     const next = selectedBatches.includes(b)
@@ -169,6 +137,7 @@ export const GASchedulerView = ({
     onChangeConfig({
       ...config,
       selectedBatches: next,
+      selectedCourses: [],
     });
   };
 
@@ -203,8 +172,8 @@ export const GASchedulerView = ({
               <Building2 className="w-5 h-5 text-blue-700 shrink-0" />
               Examination Timetable Generation Scope
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Choose whether to generate the timetable for the entire institution, specific departments, or one subject per department on a single day.
+            <p className="text-xs text-slate-600 mt-0.5">
+              Choose whether to generate the timetable for the entire institution or specific departments.
             </p>
           </div>
 
@@ -213,7 +182,7 @@ export const GASchedulerView = ({
               type="button"
               onClick={() => onChangeConfig({ ...config, scope: 'ALL' })}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
-                !isSelectedScope && !isSingleDayScope
+                !isSelectedScope
                   ? 'bg-white text-blue-700 shadow-sm font-semibold'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -238,43 +207,8 @@ export const GASchedulerView = ({
             >
               Department-Specific Scope
             </button>
-            <button
-              type="button"
-              onClick={() =>
-                onChangeConfig({
-                  ...config,
-                  scope: 'SINGLE_DAY',
-                  singleDayDate,
-                  singleDaySession,
-                })
-              }
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
-                isSingleDayScope
-                  ? 'bg-white text-blue-700 shadow-sm font-semibold'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Calendar className="w-3.5 h-3.5" />
-              Single-Day (1 Subject / Dept)
-            </button>
           </div>
         </div>
-
-        {isSingleDayScope && (
-          <div className="pt-2">
-            <SingleDaySubjectSelector
-              departments={departments}
-              subjects={subjects}
-              selections={singleDaySelections}
-              onChangeSelections={onChangeSingleDaySelections}
-              singleDayDate={singleDayDate}
-              onChangeSingleDayDate={onChangeSingleDayDate}
-              singleDaySession={singleDaySession}
-              onChangeSingleDaySession={onChangeSingleDaySession}
-              onFinalizeSchedule={onFinalizeSingleDaySchedule}
-            />
-          </div>
-        )}
 
         {/* Department-Specific Selection Controls */}
         {isSelectedScope && (
@@ -351,59 +285,43 @@ export const GASchedulerView = ({
               </div>
 
               <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1">
-                {availableSubjects.map((sub) => {
-                  const checked =
-                    selectedCourses.length === 0 || selectedCourses.includes(sub.code);
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => toggleCourse(sub.code)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-all cursor-pointer ${
-                        checked && selectedCourses.length > 0
-                          ? 'bg-indigo-50 border-indigo-300 text-indigo-800 font-semibold'
-                          : checked
-                          ? 'bg-slate-50 border-slate-200 text-slate-700'
-                          : 'bg-white border-slate-100 text-slate-400'
-                      }`}
-                    >
-                      <span className="font-mono">{sub.code}</span>
-                      <span className="text-slate-500">· {sub.name}</span>
-                    </button>
-                  );
-                })}
+                {availableSubjects.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    No subjects found for the selected department(s) and academic batch(es).
+                  </p>
+                ) : (
+                  availableSubjects.map((sub) => {
+                    const checked =
+                      selectedCourses.length === 0 || selectedCourses.includes(sub.code);
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => toggleCourse(sub.code)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-all cursor-pointer ${
+                          checked && selectedCourses.length > 0
+                            ? 'bg-indigo-50 border-indigo-300 text-indigo-800 font-semibold'
+                            : checked
+                            ? 'bg-slate-50 border-slate-200 text-slate-700'
+                            : 'bg-white border-slate-100 text-slate-400'
+                        }`}
+                      >
+                        <span className="font-mono">{sub.code}</span>
+                        <span className="text-slate-500">· {sub.name}</span>
+                        {sub.batch && (
+                          <span className="text-[10px] font-mono text-slate-500 bg-white border border-slate-200 px-1 rounded">
+                            {sub.batch}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
 
-            {/* Section & Batch Filters */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-slate-500" />
-                  Sections
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {availableSections.map((sec) => {
-                    const checked =
-                      selectedSections.length === 0 || selectedSections.includes(sec);
-                    return (
-                      <button
-                        key={sec}
-                        type="button"
-                        onClick={() => toggleSection(sec)}
-                        className={`px-2.5 py-1 text-xs rounded-md border transition-all cursor-pointer ${
-                          checked && selectedSections.length > 0
-                            ? 'bg-blue-50 border-blue-300 text-blue-700 font-medium'
-                            : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
-                        }`}
-                      >
-                        {sec}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
+            {/* Batch Filter */}
+            <div className="pt-2">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5 flex items-center gap-1.5">
                   <Users className="w-3.5 h-3.5 text-slate-500" />
@@ -435,11 +353,12 @@ export const GASchedulerView = ({
             {/* Scope Summary Badge */}
             <div className="p-3 bg-blue-50/70 border border-blue-100 rounded-lg flex flex-wrap items-center justify-between text-xs text-blue-900 gap-2">
               <span className="font-medium">
-                Scope Summary: {selectedDepts.length} department(s) selected ·{' '}
+                Scope Summary: {selectedDepts.length || 'All'} department(s) ·{' '}
+                {selectedBatches.length > 0 ? `Batch ${selectedBatches.join(', ')}` : 'All batches'} ·{' '}
                 {availableSubjects.length} subject(s) queued · ~{matchingStudentsCount} eligible students
               </span>
-              <span className="text-slate-500">
-                Single-dept = section/regNo order; Multi-dept = department shuffling
+              <span className="text-slate-600">
+                Single-dept = registration order; Multi-dept = department shuffling
               </span>
             </div>
           </div>
@@ -455,32 +374,14 @@ export const GASchedulerView = ({
             onChangeConfig={onChangeConfig}
             onSaveConfig={onSaveConfig}
             isSavingConfig={isSavingConfig}
-            onRunGA={() => {
-              if (isSingleDayScope) {
-                if (!singleDayValidation.isValid || !onFinalizeSingleDaySchedule) return;
-                onFinalizeSingleDaySchedule({
-                  selectedSubjectIds: singleDayValidation.selectedSubjectIds,
-                  selections: singleDaySelections,
-                  singleDayDate,
-                  singleDaySession,
-                  summaryRows: singleDayValidation.summaryRows,
-                });
-                return;
-              }
-              onRunGA();
-            }}
+            onRunGA={onRunGA}
             onCancelGA={onCancelGA}
             isGARunning={isGARunning}
             gaProgress={gaProgress}
             subjectCount={availableSubjects.length}
-            runButtonDisabled={isSingleDayScope && !singleDayValidation.isValid}
             runButtonLabel={
               isGARunning
                 ? 'Optimizing Timetable...'
-                : isSingleDayScope
-                ? singleDayValidation.isValid
-                  ? 'Finalize Single-Day Timetable'
-                  : `Select 1 Subject per Dept (${singleDayValidation.coveredCount}/${singleDayValidation.totalDepartments})`
                 : isSelectedScope
                 ? `Generate ${selectedDepts.length > 0 ? selectedDepts.length : 'Selected'} Dept Timetable`
                 : 'Generate Institution-Wide Timetable'
@@ -810,6 +711,19 @@ export const GASchedulerView = ({
               </div>
             </label>
           </div>
+
+          <div
+            data-testid="mandatory-batch-session-policy-note"
+            className="p-3 rounded-lg border border-blue-200 bg-blue-50/70 text-xs text-blue-950 flex items-start gap-2.5"
+          >
+            <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">
+                Mandatory Hard Constraint · Batch-Wise Session Consistency:
+              </span>{' '}
+              Every department and academic batch cohort must use a single consistent session (all FN or all AN). Different batches or departments remain independent.
+            </div>
+          </div>
         </div>
       </div>
 
@@ -847,12 +761,13 @@ export const GASchedulerView = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {[
             { label: 'Student Timetable Clashes', count: gaResult.conflicts?.studentClashes || 0 },
             { label: 'Invigilator Conflicts', count: gaResult.conflicts?.invigilatorConflicts || 0 },
             { label: 'Hall Capacity Violations', count: gaResult.conflicts?.capacityViolations || 0 },
             { label: 'Hall Double-Bookings', count: gaResult.conflicts?.hallDoubleBookings || 0 },
+            { label: 'Batch Session Consistency', count: gaResult.conflicts?.sessionConsistencyViolations || 0 },
             { label: 'Same-Day Dept Violations', count: gaResult.conflicts?.departmentSameDayViolations || 0 },
             { label: 'Min-Gap Violations', count: gaResult.conflicts?.departmentGapViolations || 0 },
           ].map((item) => {

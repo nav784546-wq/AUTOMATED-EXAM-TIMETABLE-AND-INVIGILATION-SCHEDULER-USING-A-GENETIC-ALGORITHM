@@ -186,7 +186,27 @@ function PrintableSheetDocument({
                   {group.rows.length === 1 ? 'Examination' : 'Examinations'}
                 </span>
               </div>
-              <PrintableTable rows={group.rows} columns={columns} />
+              {Array.isArray(group.batchSections) && group.batchSections.length > 1 ? (
+                <div className="space-y-4">
+                  {group.batchSections.map((bSec) => (
+                    <div
+                      key={`${group.department}-${bSec.batch}`}
+                      data-testid={`print-batch-section-${group.department}-${bSec.batch}`}
+                      className="space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs font-semibold text-blue-900 bg-slate-50 px-2.5 py-1 border border-slate-200 rounded print-heading-keep">
+                        <span>Academic Batch: {bSec.batch}</span>
+                        <span className="font-mono tabular-nums text-slate-600">
+                          {bSec.rows.length} {bSec.rows.length === 1 ? 'Paper' : 'Papers'}
+                        </span>
+                      </div>
+                      <PrintableTable rows={bSec.rows} columns={columns} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <PrintableTable rows={group.rows} columns={columns} />
+              )}
             </section>
           ))}
         </div>

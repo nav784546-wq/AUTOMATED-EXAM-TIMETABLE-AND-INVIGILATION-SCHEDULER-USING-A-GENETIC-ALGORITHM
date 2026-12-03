@@ -54,17 +54,44 @@ export function validateUniqueSection(sections = [], department, name, excludeId
   return { valid: true, value: cleanName };
 }
 
-export function validateUniqueSubjectCode(subjects = [], code, excludeId = null) {
+export function validateUniqueSubjectCode(subjects = [], code, excludeOrOptions = null) {
   const clean = String(code || '').trim().toUpperCase();
   if (!clean) {
     return { valid: false, error: 'Subject code is required.' };
   }
+
+  const isScopedOptions =
+    excludeOrOptions && typeof excludeOrOptions === 'object' && !Array.isArray(excludeOrOptions);
+  const excludeId = isScopedOptions ? excludeOrOptions.excludeId || null : excludeOrOptions;
+  const targetDept = isScopedOptions ? String(excludeOrOptions.department || '').trim() : '';
+  const targetBatch = isScopedOptions ? String(excludeOrOptions.batch || '').trim() : '';
+
+  if (isScopedOptions && (!targetDept || !targetBatch)) {
+    return {
+      valid: false,
+      error: 'Department and academic batch are required for a subject.',
+    };
+  }
+
   const dup = subjects.find((s) => {
     if (excludeId && s.id === excludeId) return false;
-    return String(s.code || '').trim().toUpperCase() === clean;
+    if (String(s.code || '').trim().toUpperCase() !== clean) return false;
+    if (isScopedOptions) {
+      return (
+        String(s.department || '').trim().toLowerCase() === targetDept.toLowerCase() &&
+        String(s.batch || '').trim().toLowerCase() === targetBatch.toLowerCase()
+      );
+    }
+    return true;
   });
+
   if (dup) {
-    return { valid: false, error: `Subject code "${clean}" already exists.` };
+    return {
+      valid: false,
+      error: isScopedOptions
+        ? `Subject code "${clean}" already exists in ${targetDept} (Batch ${targetBatch}).`
+        : `Subject code "${clean}" already exists.`,
+    };
   }
   return { valid: true, value: clean };
 }

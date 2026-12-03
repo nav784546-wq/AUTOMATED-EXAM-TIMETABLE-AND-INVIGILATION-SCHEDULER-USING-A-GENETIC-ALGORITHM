@@ -1,4 +1,5 @@
 import { runGeneticAlgorithm } from './geneticAlgorithm.js';
+import { getAuthHeaders } from '../services/authHeaders.js';
 
 export class GACancelledError extends Error {
   constructor(message = 'Genetic Algorithm optimization was cancelled.') {
@@ -140,9 +141,10 @@ export function runServerGAOptimization({
 
   const promise = (async () => {
     try {
+      const headers = await getAuthHeaders();
       const res = await fetch('/api/ga/optimize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ exams, subjects, halls, faculty, students, departments, config }),
         signal: controller.signal,
       });
