@@ -1,8 +1,26 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --eg-navy-950: #0b1324;
+    --eg-navy-900: #0f172a;
+    --eg-navy-800: #1e3a8a;
+    --eg-blue-700: #1d4ed8;
+    --eg-surface: #f8fafc;
+    --eg-card: #ffffff;
+    --eg-border: #e2e8f0;
+  }
+
+  html {
+    color-scheme: light;
+    scroll-behavior: smooth;
+  }
+
   body {
     font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--eg-surface);
+    color: var(--eg-navy-900);
+    -webkit-font-smoothing: antialiased;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -11,6 +29,24 @@
 
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

@@ -132,6 +132,59 @@ export function formatDisplayDate(dateVal) {
   return `${d}.${m}.${y}`;
 }
 
+export function formatDashDisplayDate(dateVal) {
+  const parsed = parseExamDate(dateVal);
+  if (!parsed) return String(dateVal ?? '').trim();
+  const [y, m, d] = parsed.iso.split('-');
+  return `${d}-${m}-${y}`;
+}
+
+const WEEKDAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function isSundayDate(dateVal) {
+  const parsed = parseExamDate(dateVal);
+  if (!parsed) return false;
+  return new Date(parsed.ms).getUTCDay() === 0;
+}
+
+export function getWeekdayName(dateVal) {
+  const parsed = parseExamDate(dateVal);
+  if (!parsed) return '';
+  return WEEKDAY_NAMES[new Date(parsed.ms).getUTCDay()] || '';
+}
+
+export function getWeekdayShort(dateVal) {
+  const parsed = parseExamDate(dateVal);
+  if (!parsed) return '';
+  return WEEKDAY_SHORT[new Date(parsed.ms).getUTCDay()] || '';
+}
+
+export function getNextEligibleNonSundayDate(dateVal) {
+  const parsed = parseExamDate(dateVal);
+  if (!parsed) return String(dateVal ?? '').trim();
+  let ms = parsed.ms;
+  while (new Date(ms).getUTCDay() === 0) {
+    ms += 86400000;
+  }
+  const dt = new Date(ms);
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const SUNDAY_HOLIDAY_LABEL = 'HOLIDAY – SUNDAY';
+
 function shortSessionLabel(session = '') {
   const s = String(session || '').trim().toUpperCase();
   if (s.startsWith('FN')) return 'FN';
@@ -204,9 +257,11 @@ export function resolveCohortIdentity(
 ) {
   const dept = resolveDepartmentIdentity(item, departments, subjectMap, lookupCache);
   const sub = item?.subjectId && subjectMap ? subjectMap.get(item.subjectId) : null;
-  const rawBatch = String(
-    item?.batch ?? item?.academicYear ?? sub?.batch ?? sub?.academicYear ?? ''
-  ).trim();
+  const rawBatch =
+    String(item?.batch || '').trim() ||
+    String(item?.academicYear || '').trim() ||
+    String(sub?.batch || '').trim() ||
+    String(sub?.academicYear || '').trim();
   const normBatch = rawBatch
     ? rawBatch.toLowerCase().replace(/^batch\s+/i, '').trim()
     : '__unbatched__';
@@ -711,32 +766,81 @@ export function validateBatchSessionConsistency(
   };
 }
 
+export function validateNoSundayExams(
+  schedule = [],
+  { departments = [], subjects = [] } = {}
+) {
+  const subjectMap = new Map((subjects || []).filter((s) => s?.id).map((s) => [s.id, s]));
+  const lookup = buildDepartmentLookup(departments);
+  const violations = [];
+  const violatingExamIds = new Set();
+
+  for (let idx = 0; idx < (schedule || []).length; idx++) {
+    const item = schedule[idx];
+    if (!item || typeof item !== 'object' || item.isHoliday || item.isSunday) continue;
+    const parsed = parseExamDate(item.date);
+    if (!parsed) continue;
+    if (new Date(parsed.ms).getUTCDay() !== 0) continue;
+
+    const eid = examUid(item, idx);
+    violatingExamIds.add(eid);
+    const dept = resolveDepartmentIdentity(item, departments, subjectMap, lookup);
+    const subLabel = formatSubjectLabel(item, subjectMap);
+    const dateFmt = formatDisplayDate(parsed.iso);
+
+    violations.push({
+      type: 'SUNDAY_HOLIDAY',
+      departmentKey: dept.key,
+      department: dept.display,
+      date: parsed.iso,
+      displayDate: dateFmt,
+      examIds: [eid],
+      subjects: [subLabel],
+      sessions: [shortSessionLabel(item.session)],
+      message: `Invalid Schedule: ${subLabel} (${dept.display}) is scheduled on Sunday (${dateFmt}). Examinations cannot be scheduled on Sundays (HOLIDAY – SUNDAY).`,
+    });
+  }
+
+  return {
+    valid: violations.length === 0,
+    enabled: true,
+    violations,
+    violatingExamIds: Array.from(violatingExamIds).sort(),
+    count: violations.length,
+  };
+}
+
 export function validateCompleteExamTimetable(
   schedule = [],
   { departments = [], subjects = [], students = [], halls = [], faculty = [], policy = {} } = {}
 ) {
   const pol = normalizeSchedulingPolicy(policy);
-  const oneExamPerDay = validateOneExamPerDepartmentPerDay(schedule, {
+  const cleanSchedule = (schedule || []).filter((item) => item && !item.isHoliday && !item.isSunday);
+  const sundayScheduling = validateNoSundayExams(cleanSchedule, {
+    departments,
+    subjects,
+  });
+  const oneExamPerDay = validateOneExamPerDepartmentPerDay(cleanSchedule, {
     departments,
     subjects,
     policy: pol,
   });
-  const minimumExamGap = validateMinimumExamGap(schedule, {
+  const minimumExamGap = validateMinimumExamGap(cleanSchedule, {
     departments,
     subjects,
     policy: pol,
   });
-  const departmentIndependence = validateDepartmentIndependence(schedule, {
+  const departmentIndependence = validateDepartmentIndependence(cleanSchedule, {
     departments,
     subjects,
     policy: pol,
   });
-  const batchSessionConsistency = validateBatchSessionConsistency(schedule, {
+  const batchSessionConsistency = validateBatchSessionConsistency(cleanSchedule, {
     departments,
     subjects,
   });
 
-  const evaluated = evaluateScheduleConflicts(schedule, {
+  const evaluated = evaluateScheduleConflicts(cleanSchedule, {
     faculty,
     subjects,
     students,
@@ -776,6 +880,7 @@ export function validateCompleteExamTimetable(
   }
 
   const violations = [
+    ...sundayScheduling.violations,
     ...batchSessionConsistency.violations,
     ...oneExamPerDay.violations,
     ...minimumExamGap.violations,
@@ -785,6 +890,7 @@ export function validateCompleteExamTimetable(
   const warnings = violations.map((v) => v.message).filter(Boolean);
   const violatingExamIds = Array.from(
     new Set([
+      ...sundayScheduling.violatingExamIds,
       ...batchSessionConsistency.violatingExamIds,
       ...oneExamPerDay.violatingExamIds,
       ...minimumExamGap.violatingExamIds,
@@ -796,7 +902,8 @@ export function validateCompleteExamTimetable(
             item.hasInvigilatorConflict ||
             item.hasCapacityIssue ||
             item.hasHallDoubleBooking ||
-            item.hasSessionConsistencyViolation
+            item.hasSessionConsistencyViolation ||
+            item.hasSundayViolation
         )
         .map((item, idx) => examUid(item, idx)),
     ])
@@ -808,6 +915,7 @@ export function validateCompleteExamTimetable(
     isValid,
     canFinalize: isValid,
     policy: pol,
+    sundayScheduling,
     batchSessionConsistency,
     oneExamPerDay,
     minimumExamGap,
@@ -923,6 +1031,10 @@ export function evaluateScheduleConflicts(
     }
   }
 
+  const sundayRes = validateNoSundayExams(schedule, {
+    departments,
+    subjects,
+  });
   const onePerDayRes = validateOneExamPerDepartmentPerDay(schedule, {
     departments,
     subjects,
@@ -943,6 +1055,7 @@ export function evaluateScheduleConflicts(
     subjects,
   });
 
+  const sundaySet = new Set(sundayRes.violatingExamIds);
   const sameDaySet = new Set(onePerDayRes.violatingExamIds);
   const gapSet = new Set(minGapRes.violatingExamIds);
   const indepSet = new Set(indepRes.violatingExamIds);
@@ -977,6 +1090,7 @@ export function evaluateScheduleConflicts(
       (invId && (invSlotCounts.get(`${slot}|${invId}`) || 0) > 1) ||
         (fac && fac.available === false)
     );
+    const hasSundayViolation = sundaySet.has(uid);
     const hasDepartmentDateViolation = sameDaySet.has(uid);
     const hasDepartmentGapViolation = gapSet.has(uid);
     const hasDepartmentIndependenceViolation = indepSet.has(uid);
@@ -998,6 +1112,7 @@ export function evaluateScheduleConflicts(
       hasInvigilatorConflict,
       hasCapacityIssue,
       hasHallDoubleBooking,
+      hasSundayViolation,
       hasDepartmentDateViolation,
       hasDepartmentGapViolation,
       hasDepartmentIndependenceViolation,
@@ -1006,11 +1121,13 @@ export function evaluateScheduleConflicts(
     };
   });
 
+  const sundayViolations = sundayRes.count;
   const departmentSameDayViolations = onePerDayRes.count;
   const departmentGapViolations = minGapRes.count;
   const departmentIndependenceViolations = indepRes.count;
   const sessionConsistencyViolations = sessionConsistencyRes.count;
   const validationWarnings = [
+    ...sundayRes.violations.map((v) => v.message),
     ...sessionConsistencyRes.violations.map((v) => v.message),
     ...onePerDayRes.violations.map((v) => v.message),
     ...minGapRes.violations.map((v) => v.message),
@@ -1022,6 +1139,7 @@ export function evaluateScheduleConflicts(
     invigilatorConflicts +
     capacityViolations +
     hallDoubleBookings +
+    sundayViolations +
     departmentSameDayViolations +
     departmentGapViolations +
     departmentIndependenceViolations +
@@ -1042,6 +1160,7 @@ export function evaluateScheduleConflicts(
       capacityViolations,
       hallDoubleBookings,
       departmentWarnings,
+      sundayViolations,
       departmentSameDayViolations,
       departmentGapViolations,
       departmentIndependenceViolations,

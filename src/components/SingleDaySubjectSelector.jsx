@@ -17,6 +17,7 @@ import {
   autoSelectFirstSubjectPerDepartment,
 } from '../utils/singleDaySelection.js';
 import { downloadSubjectSelectionSummaryCSV } from '../utils/exportReport.js';
+import { isSundayDate, SUNDAY_HOLIDAY_LABEL } from '../utils/conflictEvaluator.js';
 
 const SINGLE_DAY_SESSIONS = [
   { value: 'BOTH', label: 'Both Sessions (FN & AN on Same Day)' },
@@ -45,6 +46,11 @@ export const SingleDaySubjectSelector = ({
   const validation = useMemo(
     () => validateSingleDaySelections(departments, subjects, selections),
     [departments, subjects, selections]
+  );
+
+  const isSelectedDateSunday = useMemo(
+    () => isSundayDate(singleDayDate),
+    [singleDayDate]
   );
 
   const handleSelectSubject = (department, subjectId) => {
@@ -80,7 +86,7 @@ export const SingleDaySubjectSelector = ({
   };
 
   const handleFinalize = () => {
-    if (!validation.isValid) return;
+    if (!validation.isValid || isSelectedDateSunday) return;
     onFinalizeSchedule({
       selectedSubjectIds: validation.selectedSubjectIds,
       selections,
@@ -197,6 +203,20 @@ export const SingleDaySubjectSelector = ({
             </div>
           </div>
         </div>
+
+        {/* Sunday Holiday Warning */}
+        {isSelectedDateSunday && (
+          <div
+            role="alert"
+            data-testid="single-day-sunday-error"
+            className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-semibold flex items-center gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>
+              {singleDayDate} is a Sunday ({SUNDAY_HOLIDAY_LABEL}). Examinations cannot be scheduled on Sundays; please choose Monday–Saturday.
+            </span>
+          </div>
+        )}
 
         {/* Missing departments warning */}
         {!validation.isValid && (
@@ -385,10 +405,10 @@ export const SingleDaySubjectSelector = ({
 
             <button
               type="button"
-              disabled={!validation.isValid}
+              disabled={!validation.isValid || isSelectedDateSunday}
               onClick={handleFinalize}
               className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
-                validation.isValid
+                validation.isValid && !isSelectedDateSunday
                   ? 'bg-blue-700 hover:bg-blue-800 text-white cursor-pointer'
                   : 'bg-slate-200 text-slate-500 cursor-not-allowed'
               }`}

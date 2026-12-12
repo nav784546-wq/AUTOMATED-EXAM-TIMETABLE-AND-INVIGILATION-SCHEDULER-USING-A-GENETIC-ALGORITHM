@@ -15,6 +15,7 @@ import {
 } from '../services/auditService.js';
 import { formatAuditTimestamp } from '../utils/auditLogs.js';
 import { SystemAuditLogsSection } from './SystemAuditLogsSection.jsx';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 export function AdministratorManagementView({
   adminEmail = '',
@@ -22,6 +23,7 @@ export function AdministratorManagementView({
   showSuccess,
   showError,
   requestDeleteConfirmation,
+  onNavigate,
 }) {
   const [accounts, setAccounts] = useState([]);
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
@@ -164,6 +166,16 @@ export function AdministratorManagementView({
 
   return (
     <div className="space-y-6" data-testid="admin-management-view">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Administration' },
+          { label: 'Admin Management' },
+        ]}
+        onNavigate={onNavigate}
+        title="Administrator Management & Audit Logs"
+        description="Provision university examination controllers, manage governance roles, and inspect system audit activity."
+      />
       {/* Session Identity Summary */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="space-y-1">

@@ -38,47 +38,61 @@ function PrintableTable({ rows, columns }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr
-              key={row.examId}
-              className="odd:bg-white even:bg-slate-50/80 print-avoid-break"
-            >
-              {columns.map((col) => {
-                const value = row[col.key] ?? '—';
-                const isMono =
-                  col.key === 'sNo' ||
-                  col.key === 'dateDisplay' ||
-                  col.key === 'subjectCode' ||
-                  col.key === 'batch';
-                const isDate = col.key === 'dateDisplay';
-                const isSubject = col.key === 'subjectName';
+          {rows.map((row) => {
+            const isHoliday = Boolean(row.isHoliday);
+            return (
+              <tr
+                key={row.examId}
+                data-testid={isHoliday ? `print-sunday-row-${row.dateIso}` : undefined}
+                className={
+                  isHoliday
+                    ? 'bg-red-50 text-red-700 font-semibold print-avoid-break'
+                    : 'odd:bg-white even:bg-slate-50/80 print-avoid-break'
+                }
+              >
+                {columns.map((col) => {
+                  const value = row[col.key] ?? '—';
+                  const isMono =
+                    col.key === 'sNo' ||
+                    col.key === 'dateDisplay' ||
+                    col.key === 'subjectCode' ||
+                    col.key === 'batch';
+                  const isDate = col.key === 'dateDisplay';
+                  const isSubject = col.key === 'subjectName';
 
-                return (
-                  <td
-                    key={col.key}
-                    className={`border border-slate-300 px-2.5 py-2 align-middle ${
-                      col.align === 'center'
-                        ? 'text-center'
-                        : col.align === 'right'
-                        ? 'text-right'
-                        : 'text-left'
-                    } ${isMono ? 'font-mono tabular-nums' : ''} ${
-                      isDate ? 'font-semibold text-slate-950 whitespace-nowrap' : ''
-                    } ${isSubject ? 'font-medium text-slate-950' : ''} ${
-                      col.key === 'dayName' ||
-                      col.key === 'sNo' ||
-                      col.key === 'hallNumber' ||
-                      col.key === 'sessionDisplay'
-                        ? 'whitespace-nowrap'
-                        : ''
-                    }`}
-                  >
-                    {value}
-                  </td>
-                );
-              })}
-            </tr>
-          ))}
+                  return (
+                    <td
+                      key={col.key}
+                      className={`border px-2.5 py-2 align-middle ${
+                        isHoliday ? 'border-red-200 text-red-700 font-semibold' : 'border-slate-300'
+                      } ${
+                        col.align === 'center'
+                          ? 'text-center'
+                          : col.align === 'right'
+                          ? 'text-right'
+                          : 'text-left'
+                      } ${isMono ? 'font-mono tabular-nums' : ''} ${
+                        isDate
+                          ? `font-semibold whitespace-nowrap ${
+                              isHoliday ? 'text-red-700' : 'text-slate-950'
+                            }`
+                          : ''
+                      } ${isSubject ? `font-medium ${isHoliday ? 'font-bold text-red-700' : 'text-slate-950'}` : ''} ${
+                        col.key === 'dayName' ||
+                        col.key === 'sNo' ||
+                        col.key === 'hallNumber' ||
+                        col.key === 'sessionDisplay'
+                          ? 'whitespace-nowrap'
+                          : ''
+                      }`}
+                    >
+                      {value}
+                    </td>
+                  );
+                })}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -169,46 +183,54 @@ function PrintableSheetDocument({
         <PrintableTable rows={prepared.rows} columns={columns} />
       ) : (
         <div className="space-y-6">
-          {prepared.departmentGroups.map((group, idx) => (
-            <section
-              key={group.department}
-              data-testid={`print-dept-section-${group.department}`}
-              className={
-                idx > 0 && pageBreakPerDepartment ? 'print-page-break pt-1' : ''
-              }
-            >
-              <div className="flex items-baseline justify-between gap-2 pb-1.5 mb-2 border-b border-slate-300 print-heading-keep">
-                <h3 className="font-display text-sm font-bold text-slate-950">
-                  Department: {group.department}
-                </h3>
-                <span className="text-xs font-mono tabular-nums text-slate-600">
-                  {group.rows.length}{' '}
-                  {group.rows.length === 1 ? 'Examination' : 'Examinations'}
-                </span>
-              </div>
-              {Array.isArray(group.batchSections) && group.batchSections.length > 1 ? (
-                <div className="space-y-4">
-                  {group.batchSections.map((bSec) => (
-                    <div
-                      key={`${group.department}-${bSec.batch}`}
-                      data-testid={`print-batch-section-${group.department}-${bSec.batch}`}
-                      className="space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-xs font-semibold text-blue-900 bg-slate-50 px-2.5 py-1 border border-slate-200 rounded print-heading-keep">
-                        <span>Academic Batch: {bSec.batch}</span>
-                        <span className="font-mono tabular-nums text-slate-600">
-                          {bSec.rows.length} {bSec.rows.length === 1 ? 'Paper' : 'Papers'}
-                        </span>
-                      </div>
-                      <PrintableTable rows={bSec.rows} columns={columns} />
-                    </div>
-                  ))}
+          {prepared.departmentGroups.map((group, idx) => {
+            const groupExamCount =
+              group.examCount ?? group.rows.filter((r) => !r.isHoliday).length;
+            return (
+              <section
+                key={group.department}
+                data-testid={`print-dept-section-${group.department}`}
+                className={
+                  idx > 0 && pageBreakPerDepartment ? 'print-page-break pt-1' : ''
+                }
+              >
+                <div className="flex items-baseline justify-between gap-2 pb-1.5 mb-2 border-b border-slate-300 print-heading-keep">
+                  <h3 className="font-display text-sm font-bold text-slate-950">
+                    Department: {group.department}
+                  </h3>
+                  <span className="text-xs font-mono tabular-nums text-slate-600">
+                    {groupExamCount}{' '}
+                    {groupExamCount === 1 ? 'Examination' : 'Examinations'}
+                  </span>
                 </div>
-              ) : (
-                <PrintableTable rows={group.rows} columns={columns} />
-              )}
-            </section>
-          ))}
+                {Array.isArray(group.batchSections) && group.batchSections.length > 1 ? (
+                  <div className="space-y-4">
+                    {group.batchSections.map((bSec) => {
+                      const batchExamCount =
+                        bSec.examCount ?? bSec.rows.filter((r) => !r.isHoliday).length;
+                      return (
+                        <div
+                          key={`${group.department}-${bSec.batch}`}
+                          data-testid={`print-batch-section-${group.department}-${bSec.batch}`}
+                          className="space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between text-xs font-semibold text-blue-900 bg-slate-50 px-2.5 py-1 border border-slate-200 rounded print-heading-keep">
+                            <span>Academic Batch: {bSec.batch}</span>
+                            <span className="font-mono tabular-nums text-slate-600">
+                              {batchExamCount} {batchExamCount === 1 ? 'Paper' : 'Papers'}
+                            </span>
+                          </div>
+                          <PrintableTable rows={bSec.rows} columns={columns} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <PrintableTable rows={group.rows} columns={columns} />
+                )}
+              </section>
+            );
+          })}
         </div>
       )}
 
@@ -239,6 +261,7 @@ function PrintableSheetDocument({
 export const PrintableTimetableView = ({
   schedule = [],
   allScheduleCount = 0,
+  availableDates = [],
   departmentFilter = 'ALL',
   batchFilter = 'ALL',
   timetableConfirmed = false,
@@ -258,8 +281,9 @@ export const PrintableTimetableView = ({
       preparePrintableTimetableData(schedule, {
         departmentFilter,
         academicBatch: batchFilter,
+        availableDates,
       }),
-    [schedule, departmentFilter, batchFilter]
+    [schedule, departmentFilter, batchFilter, availableDates]
   );
 
   const handleDownloadPdf = () => {
@@ -274,6 +298,7 @@ export const PrintableTimetableView = ({
         documentTitle,
         departmentFilter,
         academicBatch: batchFilter,
+        availableDates,
         timetableConfirmed,
       });
       setPdfFeedback({
@@ -289,7 +314,7 @@ export const PrintableTimetableView = ({
   };
 
   if (compactPrintOnly) {
-    if (prepared.rows.length === 0) return null;
+    if (prepared.summary.totalExams === 0) return null;
     return (
       <div className="hidden print-only" data-testid="compact-print-only-sheet">
         <PrintableSheetDocument
@@ -404,7 +429,7 @@ export const PrintableTimetableView = ({
             <button
               type="button"
               data-testid="print-view-window-print-btn"
-              disabled={prepared.rows.length === 0}
+              disabled={prepared.summary.totalExams === 0}
               onClick={() => window.print()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -414,7 +439,7 @@ export const PrintableTimetableView = ({
             <button
               type="button"
               data-testid="print-view-download-pdf-btn"
-              disabled={prepared.rows.length === 0}
+              disabled={prepared.summary.totalExams === 0}
               onClick={handleDownloadPdf}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
@@ -497,7 +522,7 @@ export const PrintableTimetableView = ({
       </section>
 
       {/* Print Paper Preview or Empty State */}
-      {prepared.rows.length === 0 ? (
+      {prepared.summary.totalExams === 0 ? (
         <div
           data-testid="printable-empty-state"
           className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3"

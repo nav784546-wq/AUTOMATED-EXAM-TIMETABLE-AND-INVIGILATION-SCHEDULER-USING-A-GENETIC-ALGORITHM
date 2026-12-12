@@ -13,6 +13,7 @@ import {
 import { GAConfigurationPanel } from './GAConfigurationPanel.jsx';
 import { DEFAULT_CONSTRAINT_CONFIG } from '../utils/geneticAlgorithm.js';
 import { DEFAULT_GA_PARAMETERS } from '../utils/gaConfig.js';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 export const GASchedulerView = ({
   config,
@@ -32,6 +33,7 @@ export const GASchedulerView = ({
   subjects = [],
   students = [],
   batches = ['2023', '2024', '2025'],
+  onNavigate,
 }) => {
   const [busyRunId, setBusyRunId] = useState(null);
   const constraintConfig = {
@@ -164,6 +166,16 @@ export const GASchedulerView = ({
 
   return (
     <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Scheduling & Operations' },
+          { label: 'GA Scheduler' },
+        ]}
+        onNavigate={onNavigate}
+        title="Genetic Algorithm Timetable Scheduler"
+        description="Configure scheduling scope, enforce hard institutional constraints, and run evolutionary timetable optimization."
+      />
       {/* Scope Selector: Institution-Wide vs Department-Specific */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
         <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 border-b border-slate-100 pb-4">
@@ -719,9 +731,10 @@ export const GASchedulerView = ({
             <CheckCircle2 className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
             <div>
               <span className="font-semibold">
-                Mandatory Hard Constraint · Batch-Wise Session Consistency:
+                Mandatory Hard Constraints · Batch Session Consistency &amp; Sunday Holiday Exclusion:
               </span>{' '}
-              Every department and academic batch cohort must use a single consistent session (all FN or all AN). Different batches or departments remain independent.
+              Every department and academic batch cohort uses a single consistent session (all FN or all AN), and all Sundays are excluded from exam allocation and displayed as{' '}
+              <span className="font-semibold text-red-700">HOLIDAY – SUNDAY</span>.
             </div>
           </div>
         </div>
@@ -768,6 +781,7 @@ export const GASchedulerView = ({
             { label: 'Hall Capacity Violations', count: gaResult.conflicts?.capacityViolations || 0 },
             { label: 'Hall Double-Bookings', count: gaResult.conflicts?.hallDoubleBookings || 0 },
             { label: 'Batch Session Consistency', count: gaResult.conflicts?.sessionConsistencyViolations || 0 },
+            { label: 'Sunday Holiday Violations', count: gaResult.conflicts?.sundayViolations || 0 },
             { label: 'Same-Day Dept Violations', count: gaResult.conflicts?.departmentSameDayViolations || 0 },
             { label: 'Min-Gap Violations', count: gaResult.conflicts?.departmentGapViolations || 0 },
           ].map((item) => {

@@ -1,6 +1,76 @@
 import React from 'react';
 
-export function DashboardSkeleton() {
+export function DashboardSkeleton({ variant = 'overview' }) {
+  if (variant === 'table') {
+    return (
+      <div
+        className="space-y-4"
+        aria-busy="true"
+        aria-label="Loading management directory"
+        data-testid="dashboard-skeleton"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-2 animate-pulse">
+            <div className="h-3 w-36 bg-slate-200 rounded" />
+            <div className="h-6 w-60 bg-slate-200 rounded" />
+            <div className="h-3 w-80 bg-slate-100 rounded" />
+          </div>
+          <div className="flex items-center gap-2 animate-pulse">
+            <div className="h-9 w-24 bg-slate-200 rounded-lg" />
+            <div className="h-9 w-32 bg-slate-200 rounded-lg" />
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden animate-pulse">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+            <div className="h-9 w-72 bg-slate-100 rounded-lg" />
+            <div className="h-9 w-40 bg-slate-100 rounded-lg" />
+          </div>
+          <div className="divide-y divide-slate-100 p-4 space-y-3">
+            {[0, 1, 2, 3, 4, 5].map((row) => (
+              <div key={row} className="grid grid-cols-6 gap-4 py-2">
+                <div className="h-4 bg-slate-200 rounded" />
+                <div className="h-4 bg-slate-200 rounded col-span-2" />
+                <div className="h-4 bg-slate-100 rounded" />
+                <div className="h-4 bg-slate-100 rounded" />
+                <div className="h-4 bg-slate-200 rounded" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (variant === 'scheduler') {
+    return (
+      <div
+        className="space-y-4"
+        aria-busy="true"
+        aria-label="Loading examination scheduler"
+        data-testid="dashboard-skeleton"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4 animate-pulse">
+          <div className="space-y-2">
+            <div className="h-3 w-40 bg-slate-200 rounded" />
+            <div className="h-6 w-64 bg-slate-200 rounded" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="h-9 w-28 bg-slate-200 rounded-lg" />
+            <div className="h-9 w-28 bg-slate-200 rounded-lg" />
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5 animate-pulse space-y-4">
+          <div className="grid grid-cols-7 gap-2">
+            {Array.from({ length: 14 }).map((_, idx) => (
+              <div key={idx} className="h-24 bg-slate-100 rounded-lg border border-slate-200" />
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="space-y-5"
@@ -25,12 +95,15 @@ export function DashboardSkeleton() {
         ))}
       </div>
 
-      {/* Compact Secondary Inventory Strip Skeleton */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3 animate-pulse flex flex-wrap items-center justify-between gap-4">
-        {[0, 1, 2, 3].map((idx) => (
-          <div key={idx} className="flex items-center gap-2">
-            <div className="h-3.5 w-24 bg-slate-200 rounded" />
-            <div className="h-4 w-10 bg-slate-200 rounded" />
+      {/* Secondary 6-KPI Strip Skeleton */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {[0, 1, 2, 3, 4, 5].map((idx) => (
+          <div
+            key={idx}
+            className="bg-white border border-slate-200 rounded-xl p-3.5 animate-pulse space-y-2"
+          >
+            <div className="h-3 w-20 bg-slate-200 rounded" />
+            <div className="h-5 w-12 bg-slate-200 rounded" />
           </div>
         ))}
       </div>
@@ -51,27 +124,6 @@ export function DashboardSkeleton() {
               className="w-10 bg-slate-200 rounded-t-md"
               style={{ height: `${h}%` }}
             />
-          ))}
-        </div>
-      </div>
-
-      {/* Conflict Heatmap Skeleton */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 animate-pulse space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="space-y-2">
-            <div className="h-4 w-56 bg-slate-200 rounded" />
-            <div className="h-3 w-72 bg-slate-100 rounded" />
-          </div>
-          <div className="h-8 w-64 bg-slate-100 rounded-lg" />
-        </div>
-        <div className="space-y-2">
-          {[0, 1, 2, 3].map((rowIdx) => (
-            <div key={rowIdx} className="grid grid-cols-7 gap-2">
-              <div className="h-11 bg-slate-200 rounded col-span-2" />
-              {[0, 1, 2, 3, 4].map((cIdx) => (
-                <div key={cIdx} className="h-11 bg-slate-100 rounded" />
-              ))}
-            </div>
           ))}
         </div>
       </div>

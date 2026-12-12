@@ -12,22 +12,45 @@ import {
   Clock,
   Loader2,
   Users,
+  BarChart3,
+  CalendarDays,
+  Building2,
+  Activity,
+  ArrowRight,
+  FileSpreadsheet,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Cell,
+} from 'recharts';
 import { DashboardSummary } from './DashboardSummary.jsx';
 import { DashboardWidget } from './DashboardWidget.jsx';
 import { ConflictHeatmapWidget } from './ConflictHeatmapWidget.jsx';
 import { PaginationBar } from './PaginationBar.jsx';
+import { PageHeader } from './ui/PageHeader.jsx';
+import { SortableHeader } from './ui/SortableHeader.jsx';
 import {
+  computeOverviewAnalytics,
   computeScopedDashboardSummary,
   filterScheduleByDepartmentAndSemester,
 } from '../utils/dashboardMetrics.js';
 import {
   EXAM_SESSIONS,
+  SUNDAY_HOLIDAY_LABEL,
   formatShortDisplayDate,
   hasExamConflict,
+  isSundayDate,
 } from '../utils/scheduleHelpers.js';
+import { sortTableRows, toggleSortState } from '../utils/tableExport.js';
 import { useFocusTrap } from '../hooks/useFocusTrap.js';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
+import { fetchSystemAuditLogs } from '../services/auditService.js';
 
 const SESSIONS = EXAM_SESSIONS;
 
@@ -41,6 +64,22 @@ function isAssignmentPending(row, facultyById) {
 }
 
 const hasAssignmentConflict = hasExamConflict;
+
+function StudentDistTooltip({ active, payload }) {
+  if (!active || !payload || payload.length === 0) return null;
+  const d = payload[0]?.payload;
+  if (!d) return null;
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg px-3 py-2 shadow-sm text-xs">
+      <div className="font-semibold text-slate-900">
+        {d.department || `Batch ${d.batch}`}
+      </div>
+      <div className="text-slate-600 mt-0.5 font-mono tabular-nums">
+        {d.count} student{d.count === 1 ? '' : 's'}
+      </div>
+    </div>
+  );
+}
 
 function QuickEditExamModal({
   exam,
@@ -140,6 +179,11 @@ function QuickEditExamModal({
               onChange={(e) => setDate(e.target.value)}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
+            {isSundayDate(date) && (
+              <p className="mt-1 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1">
+                {SUNDAY_HOLIDAY_LABEL}: Examinations cannot be scheduled on Sundays.
+              </p>
+            )}
           </div>
 
           <div>
@@ -212,15 +256,17 @@ function QuickEditExamModal({
                 <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                 <span>{errorMessage}</span>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(allowOverride)}
-                  onChange={(e) => onToggleOverride?.(e.target.checked)}
-                  className="rounded text-red-700"
-                />
-                <span>Authorize policy override for this edit</span>
-              </label>
+              {!isSundayDate(date) && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(allowOverride)}
+                    onChange={(e) => onToggleOverride?.(e.target.checked)}
+                    className="rounded text-red-700"
+                  />
+                  <span>Authorize policy override for this edit</span>
+                </label>
+              )}
             </div>
           )}
 
@@ -291,6 +337,8 @@ function ExamDetailsModal({ exam, students = [], onClose }) {
     issues.push('Multiple departments scheduled on the same date (disallowed by active policy)');
   if (exam.hasSessionConsistencyViolation)
     issues.push('Mixed FN/AN session within the same department and batch');
+  if (exam.hasSundayViolation || isSundayDate(exam.date))
+    issues.push(`Scheduled on Sunday (${SUNDAY_HOLIDAY_LABEL} — Sundays excluded)`);
 
   return (
     <div
@@ -444,6 +492,9 @@ export const OverviewDashboard = ({
   subjects = [],
   policy = {},
   availableDates = [],
+  optimizationRuns = [],
+  adminEmail = '',
+  adminUid = '',
   isGARunning = false,
   onRunGA,
   onUpdateScheduledExam,
@@ -459,6 +510,11 @@ export const OverviewDashboard = ({
   const [localBatch, setLocalBatch] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [sortState, setSortState] = useState({ key: 'date', direction: 'asc' });
+
+  const [studentChartMode, setStudentChartMode] = useState('department');
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState(null);
+  const [auditActivities, setAuditActivities] = useState(null);
 
   const selectedDepartment =
     controlledDepartment !== undefined ? controlledDepartment : localDepartment;
@@ -480,6 +536,7 @@ export const OverviewDashboard = ({
       setLocalBatch(nextBatch);
     }
   };
+
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
@@ -490,8 +547,29 @@ export const OverviewDashboard = ({
   const [quickEditAllowOverride, setQuickEditAllowOverride] = useState(false);
   const [detailsExam, setDetailsExam] = useState(null);
 
+  useEffect(() => {
+    let active = true;
+    if (!adminEmail && !adminUid) return undefined;
+    fetchSystemAuditLogs({
+      requesterEmail: adminEmail,
+      requesterUid: adminUid,
+      limit: 6,
+    })
+      .then((res) => {
+        if (active && Array.isArray(res?.logs)) {
+          setAuditActivities(res.logs);
+        }
+      })
+      .catch(() => {
+        // Non-Super-Admin accounts cleanly fall back to optimization run history
+      });
+    return () => {
+      active = false;
+    };
+  }, [adminEmail, adminUid]);
+
   const facultyById = useMemo(
-    () => new Map(faculty.map((f) => [f.id, f])),
+    () => new Map((faculty || []).map((f) => [f.id, f])),
     [faculty]
   );
 
@@ -503,6 +581,7 @@ export const OverviewDashboard = ({
         faculty,
         students,
         departments,
+        batches,
         subjects,
         conflicts: gaResult.conflicts,
         selectedDepartment,
@@ -516,10 +595,39 @@ export const OverviewDashboard = ({
       faculty,
       students,
       departments,
+      batches,
       subjects,
       selectedDepartment,
       selectedSemester,
       selectedBatch,
+    ]
+  );
+
+  const analytics = useMemo(
+    () =>
+      computeOverviewAnalytics({
+        schedule: gaResult.schedule,
+        students,
+        subjects,
+        halls,
+        departments,
+        batches,
+        availableDates,
+        selectedDepartment,
+        selectedBatch,
+        selectedSemester,
+      }),
+    [
+      gaResult.schedule,
+      students,
+      subjects,
+      halls,
+      departments,
+      batches,
+      availableDates,
+      selectedDepartment,
+      selectedBatch,
+      selectedSemester,
     ]
   );
 
@@ -532,7 +640,7 @@ export const OverviewDashboard = ({
       semester: selectedSemester,
       batch: selectedBatch,
     });
-    return scoped.filter((row) => {
+    const matched = scoped.filter((row) => {
       const hasConflict = hasAssignmentConflict(row);
       const isPending = isAssignmentPending(row, facultyById);
 
@@ -550,6 +658,14 @@ export const OverviewDashboard = ({
         String(row.batch || '').toLowerCase().includes(q)
       );
     });
+    return sortTableRows(matched, sortState, {
+      date: (r) => `${r.date || ''} ${String(r.session || '').startsWith('FN') ? '0' : '1'}`,
+      subject: (r) => r.subjectName || r.subjectCode || '',
+      students: (r) => Number(r.enrolledCount || 0),
+      hall: (r) => r.hallNumber || '',
+      capacity: (r) => Number(r.hallCapacity || 0),
+      invigilator: (r) => r.invigilatorName || '',
+    });
   }, [
     gaResult.schedule,
     subjects,
@@ -559,6 +675,7 @@ export const OverviewDashboard = ({
     statusFilter,
     searchQuery,
     facultyById,
+    sortState,
   ]);
 
   useEffect(() => {
@@ -569,6 +686,32 @@ export const OverviewDashboard = ({
     const start = (page - 1) * pageSize;
     return filteredAssignments.slice(start, start + pageSize);
   }, [filteredAssignments, page, pageSize]);
+
+  const displayedUpcomingExams = useMemo(() => {
+    if (!selectedCalendarDate) return analytics.upcomingExams.slice(0, 6);
+    return analytics.upcomingExams.filter((ex) => ex.date === selectedCalendarDate);
+  }, [analytics.upcomingExams, selectedCalendarDate]);
+
+  const recentActivities = useMemo(() => {
+    if (Array.isArray(auditActivities) && auditActivities.length > 0) {
+      return auditActivities.slice(0, 6).map((log) => ({
+        id: log.id,
+        title: log.summary || log.action,
+        actor: log.actorEmail || 'Administrator',
+        category: log.category || 'SYSTEM',
+        outcome: log.outcome || 'SUCCESS',
+        timestamp: log.createdAt || '',
+      }));
+    }
+    return (optimizationRuns || []).slice(0, 6).map((run) => ({
+      id: run.id,
+      title: `GA Timetable Run · Fitness ${run.bestFitness ?? 0} (${run.scheduledCount ?? 0} exams)`,
+      actor: run.actorEmail || 'GA Engine',
+      category: 'TIMETABLE',
+      outcome: (run.totalHardViolations || 0) === 0 ? 'SUCCESS' : 'WARNING',
+      timestamp: run.createdAt || '',
+    }));
+  }, [auditActivities, optimizationRuns]);
 
   const handleLocateInHeatmap = (row) => {
     setLocateCellRequest({
@@ -601,12 +744,45 @@ export const OverviewDashboard = ({
     }
   };
 
+  const studentChartData =
+    studentChartMode === 'department'
+      ? analytics.studentByDepartment
+      : analytics.studentByBatch;
+
   return (
     <div className="space-y-5">
-      {/* Consolidated Primary 4-KPI Row + Compact Metadata Strip */}
+      <PageHeader
+        breadcrumbs={[{ label: 'ExamGrid' }, { label: 'Examination Control Overview' }]}
+        title="Examination Control Overview"
+        description="Monitor timetable integrity, department and batch distributions, hall utilization, and upcoming exam schedules."
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('reports')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Reports &amp; Exports
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('exam-scheduler')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 rounded-lg hover:bg-blue-800 cursor-pointer whitespace-nowrap"
+            >
+              <CalendarDays className="w-3.5 h-3.5" />
+              Visual Scheduler
+            </button>
+          </>
+        }
+      />
+
+      {/* Consolidated Primary 4-KPI Row + Secondary 6-Card Academic Inventory Grid */}
       <DashboardSummary
         totalStudents={summaryStats.totalStudents}
         activeDepartments={summaryStats.activeDepartments}
+        totalBatches={summaryStats.totalBatches}
+        totalSubjects={summaryStats.totalSubjects}
         scheduledExams={summaryStats.totalScheduledExams}
         totalFaculty={summaryStats.totalFaculty}
         availableClassrooms={summaryStats.availableClassrooms}
@@ -629,7 +805,7 @@ export const OverviewDashboard = ({
           className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-blue-900"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold">Active Dashboard Filter:</span>
+            <span className="font-semibold">Active Dashboard Scope:</span>
             {selectedDepartment !== 'ALL' && (
               <span className="font-semibold bg-white border border-blue-200 px-2.5 py-0.5 rounded-md text-blue-800">
                 {selectedDepartment}
@@ -665,7 +841,7 @@ export const OverviewDashboard = ({
         </div>
       )}
 
-      {/* Interactive Department Distribution Chart */}
+      {/* Interactive Department Exam Distribution Chart */}
       <DashboardWidget
         schedule={gaResult.schedule}
         departments={departments}
@@ -678,6 +854,419 @@ export const OverviewDashboard = ({
         selectedBatch={selectedBatch}
         onSelectBatch={setSelectedBatch}
       />
+
+      {/* Analytics Row 1: Student Distribution + FN/AN Session Split & Hall Utilization */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Student Distribution by Department or Batch */}
+        <section
+          aria-label="Student Distribution Analytics"
+          data-testid="overview-student-distribution"
+          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col justify-between"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <BarChart3 className="w-4 h-4 text-blue-700" />
+                Student Distribution
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Click any bar to cross-filter by {studentChartMode === 'department' ? 'department' : 'academic batch'}
+              </p>
+            </div>
+            <div className="inline-flex p-0.5 bg-slate-100 rounded-lg text-xs">
+              <button
+                type="button"
+                onClick={() => setStudentChartMode('department')}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                  studentChartMode === 'department'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                By Department
+              </button>
+              <button
+                type="button"
+                onClick={() => setStudentChartMode('batch')}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                  studentChartMode === 'batch'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                By Batch
+              </button>
+            </div>
+          </div>
+
+          {studentChartData.length === 0 ? (
+            <div className="h-44 border border-dashed border-slate-200 rounded-lg flex items-center justify-center text-xs text-slate-500">
+              No enrolled student records available for the current filter.
+            </div>
+          ) : (
+            <div className="h-48 w-full min-w-0">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={studentChartData}
+                  margin={{ top: 6, right: 12, left: 0, bottom: 4 }}
+                  barCategoryGap="24%"
+                  onClick={(state) => {
+                    const item = state?.activePayload?.[0]?.payload;
+                    if (!item) return;
+                    if (studentChartMode === 'department' && item.department) {
+                      setSelectedDepartment(
+                        selectedDepartment === item.department ? 'ALL' : item.department
+                      );
+                    } else if (studentChartMode === 'batch' && item.batch) {
+                      setSelectedBatch(selectedBatch === item.batch ? 'ALL' : item.batch);
+                    }
+                  }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+                  <XAxis
+                    dataKey={studentChartMode === 'department' ? 'shortDept' : 'batch'}
+                    tick={{ fill: '#475569', fontSize: 11 }}
+                    axisLine={{ stroke: '#CBD5E1' }}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    allowDecimals={false}
+                    tick={{ fill: '#64748B', fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={30}
+                  />
+                  <Tooltip content={<StudentDistTooltip />} />
+                  <Bar dataKey="count" radius={[5, 5, 0, 0]} maxBarSize={42}>
+                    {studentChartData.map((entry, idx) => {
+                      const active =
+                        studentChartMode === 'department'
+                          ? selectedDepartment === entry.department
+                          : selectedBatch === entry.batch;
+                      return (
+                        <Cell
+                          key={entry.department || entry.batch || idx}
+                          fill={active ? '#0F172A' : '#1E3A8A'}
+                          className="cursor-pointer"
+                        />
+                      );
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </section>
+
+        {/* FN vs AN Session Distribution & Top Hall Utilization */}
+        <section
+          aria-label="Session Split and Hall Utilization"
+          data-testid="overview-session-hall-panel"
+          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-blue-700" />
+                FN &amp; AN Session Distribution
+              </h2>
+              <span className="text-xs font-mono text-slate-600 tabular-nums">
+                {analytics.sessionDistribution.total} total slot
+                {analytics.sessionDistribution.total === 1 ? '' : 's'}
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex">
+                <div
+                  style={{ width: `${analytics.sessionDistribution.fnPercent}%` }}
+                  className="bg-blue-700 transition-all"
+                  title={`FN: ${analytics.sessionDistribution.fnCount}`}
+                />
+                <div
+                  style={{ width: `${analytics.sessionDistribution.anPercent}%` }}
+                  className="bg-[#0F172A] transition-all"
+                  title={`AN: ${analytics.sessionDistribution.anCount}`}
+                />
+              </div>
+              <div className="flex items-center justify-between text-xs text-slate-700 font-mono tabular-nums">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-blue-700 inline-block" />
+                  FN Forenoon: {analytics.sessionDistribution.fnCount} ({analytics.sessionDistribution.fnPercent}%)
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-[#0F172A] inline-block" />
+                  AN Afternoon: {analytics.sessionDistribution.anCount} ({analytics.sessionDistribution.anPercent}%)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100">
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <h3 className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <Building2 className="w-3.5 h-3.5 text-blue-700" />
+                Examination Hall Peak Utilization
+              </h3>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('halls')}
+                className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+              >
+                Manage Halls
+              </button>
+            </div>
+            {analytics.hallUtilization.length === 0 ? (
+              <p className="text-xs text-slate-500">No examination halls configured yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {analytics.hallUtilization.slice(0, 4).map((hall) => (
+                  <div key={hall.id || hall.hallNumber} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono font-medium text-slate-800">
+                        {hall.hallNumber}{' '}
+                        <span className="font-sans text-slate-500">· {hall.examCount} exams</span>
+                      </span>
+                      <span className="font-mono text-slate-700 tabular-nums">
+                        {hall.peakEnrolled}/{hall.capacity} ({hall.utilizationPct}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        style={{ width: `${hall.utilizationPct}%` }}
+                        className={`h-full rounded-full ${
+                          hall.utilizationPct >= 95
+                            ? 'bg-red-600'
+                            : hall.utilizationPct >= 75
+                            ? 'bg-blue-700'
+                            : 'bg-emerald-600'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Analytics Row 2: Interactive Schedule Calendar + Upcoming Exams + Recent Activities */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+        {/* Interactive Examination Schedule Calendar + Filtered Upcoming List */}
+        <section
+          aria-label="Examination Schedule Calendar and Upcoming Exams"
+          data-testid="overview-calendar-panel"
+          className="xl:col-span-2 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <CalendarDays className="w-4 h-4 text-blue-700" />
+                Examination Schedule Calendar
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Click a date to inspect scheduled sessions · Sundays are highlighted as holidays
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {selectedCalendarDate && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCalendarDate(null)}
+                  className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                >
+                  Show All Dates
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate?.('exam-scheduler')}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+              >
+                Open Visual Scheduler
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {analytics.calendarDays.length === 0 ? (
+            <div className="py-8 border border-dashed border-slate-200 rounded-lg text-center text-xs text-slate-500">
+              No examination dates configured yet. Configure date slots in the GA Scheduler.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-7 gap-2">
+              {analytics.calendarDays.map((day) => {
+                const isSelected = selectedCalendarDate === day.iso;
+                const compactDate = new Date(`${day.iso}T00:00:00Z`).toLocaleDateString('en-GB', {
+                  day: '2-digit',
+                  month: 'short',
+                  timeZone: 'UTC',
+                });
+                if (day.isSunday) {
+                  return (
+                    <div
+                      key={day.iso}
+                      title={`${day.displayDot} · ${SUNDAY_HOLIDAY_LABEL}`}
+                      data-testid={`overview-calendar-sunday-${day.iso}`}
+                      className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-2 text-red-700"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                        <span className="font-mono tabular-nums whitespace-nowrap">{compactDate}</span>
+                        <span className="shrink-0">Sun</span>
+                      </div>
+                      <div className="mt-1.5 text-[10px] font-bold tracking-tight leading-tight">
+                        {SUNDAY_HOLIDAY_LABEL}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <button
+                    key={day.iso}
+                    type="button"
+                    title={day.displayDot}
+                    onClick={() =>
+                      setSelectedCalendarDate(isSelected ? null : day.iso)
+                    }
+                    className={`text-left rounded-lg border px-2.5 py-2 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-blue-700 bg-blue-50'
+                        : day.hasConflict
+                        ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50'
+                        : day.totalExams > 0
+                        ? 'border-slate-200 bg-white hover:border-blue-400 hover:bg-slate-50'
+                        : 'border-slate-200 bg-slate-50/60 text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                        {compactDate}
+                      </span>
+                      <span className="text-slate-500 shrink-0">{day.dayShort}</span>
+                    </div>
+                    <div className="mt-1.5 font-mono text-[11px] tabular-nums">
+                      {day.totalExams > 0 ? (
+                        <span className={day.hasConflict ? 'text-amber-800 font-semibold' : 'text-blue-700 font-semibold'}>
+                          {day.totalExams} exam{day.totalExams === 1 ? '' : 's'}
+                          {day.fnExams > 0 || day.anExams > 0
+                            ? ` · ${day.fnExams}F/${day.anExams}A`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Open date</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Upcoming Examinations Strip */}
+          <div className="pt-3 border-t border-slate-100">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-slate-800">
+                {selectedCalendarDate
+                  ? `Examinations on ${formatShortDisplayDate(selectedCalendarDate)}`
+                  : 'Upcoming Examinations'}
+              </h3>
+              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                {displayedUpcomingExams.length} shown
+              </span>
+            </div>
+            {displayedUpcomingExams.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">
+                No scheduled examinations for the selected date filter.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {displayedUpcomingExams.slice(0, 6).map((ex) => (
+                  <button
+                    key={ex.examId}
+                    type="button"
+                    onClick={() => setDetailsExam(ex)}
+                    className="text-left border border-slate-200 rounded-lg px-3 py-2 hover:bg-slate-50 hover:border-blue-300 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 truncate">
+                        {ex.subjectCode} · {ex.subjectName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {ex.department}
+                        {ex.batch ? ` · Batch ${ex.batch}` : ''} · Hall {ex.hallNumber}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 font-mono text-[11px] tabular-nums">
+                      <div className="text-slate-800 font-medium">{formatShortDisplayDate(ex.date)}</div>
+                      <div className="text-blue-700 font-semibold">
+                        {String(ex.session || '').startsWith('FN') ? 'FN' : 'AN'}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Recent Administrative Activities */}
+        <section
+          aria-label="Recent Administrative Activities"
+          data-testid="overview-recent-activities"
+          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col justify-between"
+        >
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Activity className="w-4 h-4 text-blue-700" />
+                Recent Activities
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('admin-management')}
+                className="text-[11px] font-medium text-blue-700 hover:underline cursor-pointer"
+              >
+                Audit Trail
+              </button>
+            </div>
+
+            {recentActivities.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                No recent optimization runs or administrative events recorded yet.
+              </div>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {recentActivities.map((act) => (
+                  <li key={act.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="text-xs font-medium text-slate-900 leading-snug">
+                      {act.title}
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span className="truncate">{act.actor}</span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {act.category}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <span className="text-slate-500">Need conflict diagnostics?</span>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('conflicts')}
+              className="font-medium text-blue-700 hover:underline cursor-pointer"
+            >
+              View Conflict Report
+            </button>
+          </div>
+        </section>
+      </div>
 
       {/* Synchronized Conflict Heatmap + Quick Fix & Batch Auto-Resolve */}
       <ConflictHeatmapWidget
@@ -788,16 +1377,54 @@ export const OverviewDashboard = ({
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[540px]">
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                <th className="py-3 px-4">Date &amp; Session</th>
-                <th className="py-3 px-4">Subject</th>
-                <th className="py-3 px-4 text-right">Students</th>
-                <th className="py-3 px-4">Hall</th>
-                <th className="py-3 px-4 text-right">Capacity</th>
-                <th className="py-3 px-4">Invigilator</th>
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
+                <SortableHeader
+                  label="Date & Session"
+                  sortKey="date"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Subject"
+                  sortKey="subject"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Students"
+                  sortKey="students"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Hall"
+                  sortKey="hall"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Capacity"
+                  sortKey="capacity"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Invigilator"
+                  sortKey="invigilator"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>

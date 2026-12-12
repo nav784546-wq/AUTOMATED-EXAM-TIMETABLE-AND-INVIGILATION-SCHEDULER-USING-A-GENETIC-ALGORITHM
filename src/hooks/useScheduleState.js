@@ -4,6 +4,8 @@ import { persistenceService } from '../services/persistenceService.js';
 import { logSystemAuditEvent } from '../services/auditService.js';
 import { recalculateScheduleConflicts } from '../utils/dataValidation.js';
 import {
+  formatDisplayDate,
+  isSundayDate,
   normalizeSchedulingPolicy,
   resolveCohortIdentity,
   validateCompleteExamTimetable,
@@ -14,7 +16,10 @@ import {
   runGeneticAlgorithmAsync,
   runServerGAOptimization,
 } from '../utils/gaWorkerClient.js';
-import { DEFAULT_CONSTRAINT_CONFIG } from '../utils/geneticAlgorithm.js';
+import {
+  DEFAULT_CONSTRAINT_CONFIG,
+  repairScheduleSessionConsistency,
+} from '../utils/geneticAlgorithm.js';
 import {
   DEFAULT_GA_PARAMETERS,
   normalizeGAParameters,
@@ -27,6 +32,7 @@ export const EMPTY_CONFLICTS = {
   invigilatorConflicts: 0,
   capacityViolations: 0,
   hallDoubleBookings: 0,
+  sundayViolations: 0,
   departmentSameDayViolations: 0,
   departmentGapViolations: 0,
   departmentIndependenceViolations: 0,
@@ -304,13 +310,35 @@ export function useScheduleState({
       try {
         const next = await handle.promise;
         activeWorkerRef.current = null;
-        const recalculated = recalculateScheduleConflicts(next.schedule, faculty, {
+        let candidateSchedule = Array.isArray(next.schedule) ? next.schedule : [];
+        let recalculated = recalculateScheduleConflicts(candidateSchedule, faculty, {
           subjects,
           students,
           halls,
           departments: resolvedDepartments,
           policy: evalPolicy,
         });
+        if ((recalculated.conflicts?.sessionConsistencyViolations || 0) > 0) {
+          candidateSchedule = repairScheduleSessionConsistency(candidateSchedule, {
+            departments: resolvedDepartments,
+            subjects,
+            halls,
+            faculty,
+          });
+          recalculated = recalculateScheduleConflicts(candidateSchedule, faculty, {
+            subjects,
+            students,
+            halls,
+            departments: resolvedDepartments,
+            policy: evalPolicy,
+          });
+          if ((recalculated.conflicts?.sessionConsistencyViolations || 0) > 0) {
+            showError(
+              'Generated schedule violated mandatory per-batch FN/AN session consistency and was rejected.'
+            );
+            return false;
+          }
+        }
         const nextResult = {
           ...next,
           schedule: recalculated.schedule,
@@ -514,6 +542,13 @@ export function useScheduleState({
       return;
     }
     if (gaConfig.scope === 'SINGLE_DAY') {
+      if (isSundayDate(singleDayDate)) {
+        if (onRequireGASetup) onRequireGASetup();
+        showError(
+          `Invalid Date: ${formatDisplayDate(singleDayDate)} is a Sunday (HOLIDAY – SUNDAY). Select a Monday–Saturday date.`
+        );
+        return;
+      }
       const singleDayCheck = validateSingleDaySelections(departments, subjects, singleDaySelections);
       if (!singleDayCheck.isValid) {
         if (onRequireGASetup) onRequireGASetup();
@@ -548,6 +583,13 @@ export function useScheduleState({
       singleDayDate: targetDate,
       singleDaySession: targetSession,
     }) => {
+      const resolvedDate = targetDate || singleDayDate;
+      if (isSundayDate(resolvedDate)) {
+        showError(
+          `Invalid Date: ${formatDisplayDate(resolvedDate)} is a Sunday (HOLIDAY – SUNDAY). Examinations cannot be scheduled on Sundays.`
+        );
+        return;
+      }
       const validation = validateSingleDaySelections(departments, subjects, singleDaySelections);
       if (!validation.isValid) {
         showError('Every department must have exactly one selected subject.');
@@ -558,7 +600,7 @@ export function useScheduleState({
         ...gaConfig,
         scope: 'SINGLE_DAY',
         selectedSubjectIds: selectedSubjectIds || validation.selectedSubjectIds,
-        singleDayDate: targetDate || singleDayDate,
+        singleDayDate: resolvedDate,
         singleDaySession: targetSession || singleDaySession,
       };
       setGaConfig(nextConfig);
@@ -808,6 +850,24 @@ export function useScheduleState({
         policy: currentPolicy,
       });
 
+      const introducesSundayViolation =
+        (updates?.date && isSundayDate(updates.date)) ||
+        (nextValidation.sundayScheduling?.violatingExamIds || []).includes(examId) ||
+        (nextValidation.conflicts?.sundayViolations || 0) >
+          (prevValidation.conflicts?.sundayViolations || 0);
+
+      if (introducesSundayViolation) {
+        const sundayMsg =
+          nextValidation.sundayScheduling?.violations?.find((v) => (v.examIds || []).includes(examId))
+            ?.message ||
+          `Invalid Schedule: ${formatDisplayDate(updates?.date)} is a Sunday (HOLIDAY – SUNDAY). Examinations cannot be scheduled on Sundays.`;
+        showError(sundayMsg);
+        if (typeof options?.onValidationError === 'function') {
+          options.onValidationError(sundayMsg, nextValidation);
+        }
+        return false;
+      }
+
       const deptViolationIds = new Set([
         ...(nextValidation.batchSessionConsistency?.violatingExamIds || []),
         ...(nextValidation.oneExamPerDay?.violatingExamIds || []),
@@ -947,6 +1007,14 @@ export function useScheduleState({
         examId: c.examId,
         ...c.applyPayload,
       }));
+
+      const invalidSundayUpdate = updatesList.find((u) => u.date && isSundayDate(u.date));
+      if (invalidSundayUpdate) {
+        showError(
+          `Invalid Schedule: ${formatDisplayDate(invalidSundayUpdate.date)} is a Sunday (HOLIDAY – SUNDAY). Examinations cannot be scheduled on Sundays.`
+        );
+        return false;
+      }
 
       const snapshot = changes.map((c) => ({
         examId: c.examId,
@@ -1132,6 +1200,15 @@ export function useScheduleState({
         faculty,
         policy: currentPolicy,
       });
+
+      const sundayCount = validation.sundayScheduling?.count || validation.conflicts?.sundayViolations || 0;
+      if (sundayCount > 0) {
+        const sundayMsg =
+          validation.sundayScheduling?.violations?.[0]?.message ||
+          'Cannot finalize timetable: Examinations are scheduled on Sunday (HOLIDAY – SUNDAY).';
+        showError(sundayMsg);
+        return false;
+      }
 
       if (!validation.isValid && !allowOverride) {
         const msg =

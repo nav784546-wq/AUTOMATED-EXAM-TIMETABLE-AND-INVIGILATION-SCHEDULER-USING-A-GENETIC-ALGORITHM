@@ -29,6 +29,7 @@ import { DEFAULT_EXAM_DATES } from '../utils/seedData.js';
 import { PaginationBar } from './PaginationBar.jsx';
 import { getSessionBadgeClasses, isForenoonSession } from '../utils/sessionStyles.js';
 import { persistenceService } from '../services/persistenceService.js';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 const SESSIONS = [
   { value: 'FN', label: 'FN (09:30 - 12:30)' },
@@ -45,6 +46,7 @@ export const SeatingArrangementView = ({
   onSaveHallAllocation,
   onDeleteHallAllocation,
   showError,
+  onNavigate,
 }) => {
   // Derive known exam dates from GA config, schedule, and saved hall allocations
   const dateOptions = useMemo(() => {
@@ -437,6 +439,16 @@ export const SeatingArrangementView = ({
 
   return (
     <div className="space-y-5">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Scheduling & Operations' },
+          { label: 'Student Seating Arrangement' },
+        ]}
+        onNavigate={onNavigate}
+        title="Student Seating Arrangement"
+        description="Configure department seating mixes, allocate examination halls with conflict avoidance, and export hall notices."
+      />
       {/* Print-Only Formal Examination Header */}
       <div className="hidden print-only border-b-2 border-slate-900 pb-4 mb-4">
         <h1 className="text-xl font-bold text-slate-900">Examination Hall Allocation Notice</h1>

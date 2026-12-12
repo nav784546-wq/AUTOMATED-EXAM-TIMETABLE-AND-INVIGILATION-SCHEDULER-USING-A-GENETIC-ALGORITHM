@@ -1,15 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, UserCheck, Save, Info } from 'lucide-react';
 import { PaginationBar } from './PaginationBar.jsx';
+import { ConflictDashboard } from './ConflictDashboard.jsx';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
 import { validateBatchSessionConsistency } from '../utils/conflictEvaluator.js';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 export const ConflictReportView = ({
   gaResult,
   faculty,
+  halls = [],
+  departments = [],
+  subjects = [],
+  availableDates = [],
+  selectedDepartment = 'ALL',
+  selectedBatch = 'ALL',
   latestSavedReport = null,
   onSaveConflictReport,
   onOverrideFaculty,
+  onUpdateScheduledExam,
+  onNavigateToScheduler,
+  onNavigate,
 }) => {
   const [showAllExams, setShowAllExams] = useState(false);
   const [savingReport, setSavingReport] = useState(false);
@@ -23,6 +34,7 @@ export const ConflictReportView = ({
         item.hasInvigilatorConflict ||
         item.hasCapacityIssue ||
         item.hasHallDoubleBooking ||
+        item.hasSundayViolation ||
         item.hasDepartmentDateViolation ||
         item.hasDepartmentGapViolation ||
         item.hasDepartmentIndependenceViolation ||
@@ -61,6 +73,7 @@ export const ConflictReportView = ({
     if (item.hasInvigilatorConflict) labels.push('Invigilator Conflict');
     if (item.hasCapacityIssue) labels.push('Hall Capacity Exceeded');
     if (item.hasHallDoubleBooking) labels.push('Hall Double-Booking');
+    if (item.hasSundayViolation) labels.push('Sunday Holiday Violation');
     if (item.hasSessionConsistencyViolation) labels.push('Mixed Batch Session');
     if (item.hasDepartmentDateViolation) labels.push('Same-Day Dept Violation');
     if (item.hasDepartmentGapViolation) labels.push('Min-Gap Violation');
@@ -70,6 +83,16 @@ export const ConflictReportView = ({
 
   return (
     <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Scheduling & Operations' },
+          { label: 'Conflict Report' },
+        ]}
+        onNavigate={onNavigate}
+        title="Schedule Conflict Report & Validation"
+        description="Review student clashes, hall capacity violations, invigilator overlaps, Sunday holiday compliance, and cohort session locks."
+      />
       {/* Conflict Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[
@@ -81,6 +104,11 @@ export const ConflictReportView = ({
             label: 'Batch Session Consistency',
             count: gaResult.conflicts.sessionConsistencyViolations || 0,
             testId: 'batch-session-consistency-card',
+          },
+          {
+            label: 'Sunday Holiday Rule',
+            count: gaResult.conflicts.sundayViolations || 0,
+            testId: 'sunday-holiday-rule-card',
           },
           { label: 'Same-Day Dept Violations', count: gaResult.conflicts.departmentSameDayViolations || 0 },
           { label: 'Min-Gap Violations', count: gaResult.conflicts.departmentGapViolations || 0 },
@@ -111,6 +139,22 @@ export const ConflictReportView = ({
           );
         })}
       </div>
+
+      {/* Real-Time Visual Conflict Dashboard */}
+      <ConflictDashboard
+        schedule={gaResult.schedule}
+        conflicts={gaResult.conflicts}
+        halls={halls}
+        faculty={faculty}
+        departments={departments}
+        subjects={subjects}
+        availableDates={availableDates}
+        selectedDepartment={selectedDepartment}
+        selectedBatch={selectedBatch}
+        onUpdateScheduledExam={onUpdateScheduledExam}
+        onOverrideFaculty={onOverrideFaculty}
+        onNavigateToScheduler={onNavigateToScheduler}
+      />
 
       {cohortSessionSummary.length > 0 && (
         <div

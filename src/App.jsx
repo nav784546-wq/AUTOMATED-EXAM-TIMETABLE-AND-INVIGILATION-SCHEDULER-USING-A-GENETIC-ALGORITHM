@@ -7,9 +7,12 @@ import {
   FileSpreadsheet,
   Play,
   Building2,
+  Layers,
+  GraduationCap,
   BookOpen,
   DoorOpen,
   Users,
+  UserCheck,
   CalendarDays,
   Grid3X3,
   AlertTriangle,
@@ -21,6 +24,7 @@ import {
   RotateCcw,
   Square,
   UserCog,
+  Settings,
 } from 'lucide-react';
 import { LoginScreen } from './components/LoginScreen.jsx';
 import { ResetPassword } from './components/auth/ResetPassword.jsx';
@@ -87,21 +91,45 @@ const ConflictReportView = lazy(() =>
 const ReportsExportView = lazy(() =>
   import('./components/ReportsExportView.jsx').then((m) => ({ default: m.ReportsExportView }))
 );
+const BatchManagementView = lazy(() =>
+  import('./components/BatchManagementView.jsx').then((m) => ({
+    default: m.BatchManagementView,
+  }))
+);
+const StudentManagementView = lazy(() =>
+  import('./components/StudentManagementView.jsx').then((m) => ({
+    default: m.StudentManagementView,
+  }))
+);
+const InvigilatorAllocationView = lazy(() =>
+  import('./components/InvigilatorAllocationView.jsx').then((m) => ({
+    default: m.InvigilatorAllocationView,
+  }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView.jsx').then((m) => ({ default: m.SettingsView }))
+);
 
 const PAGE_TITLES = {
   overview: 'Examination Control Overview',
-  ga: 'Genetic Algorithm Scheduler',
-  'exam-scheduler': 'Visual Exam Scheduler',
-  seating: 'Hall Seating Arrangement',
-  conflicts: 'Conflict Report & Overrides',
   departments: 'Department Management',
+  batches: 'Batch Management',
+  students: 'Student Management',
   subjects: 'Subject Management',
+  faculty: 'Faculty Management',
   halls: 'Examination Hall Management',
-  faculty: 'Faculty & Invigilator Management',
-  entities: 'Examination Data Management',
-  reports: 'Timetable & Invigilation Reports',
-  'admin-management': 'Administrator Management',
+  'exam-scheduler': 'Visual Exam Scheduler',
+  seating: 'Student Seating Arrangement',
+  invigilators: 'Invigilator Allocation',
+  ga: 'Genetic Algorithm Scheduler',
+  conflicts: 'Conflict Report & Overrides',
+  reports: 'Reports and Exports',
+  entities: 'Academic Data Registry',
+  'admin-management': 'Admin Management',
+  settings: 'Settings',
 };
+
+const SIDEBAR_COLLAPSE_KEY = 'examgrid.sidebar.collapsed.v1';
 
 export default function App() {
   const { user, loading: authLoading, logout } = useAuth();
@@ -127,6 +155,13 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState('overview');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.localStorage?.getItem(SIDEBAR_COLLAPSE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isDataLoading, setIsDataLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -134,6 +169,26 @@ export default function App() {
     loadCohortFilter(typeof window !== 'undefined' ? window.localStorage : null)
   );
   const didSyncInitialCohortScopeRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.scrollTop = 0;
+    }
+  }, [activeTab]);
+
+  const toggleSidebarCollapse = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(SIDEBAR_COLLAPSE_KEY, String(next));
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
 
   const closeMobileNav = useCallback(() => {
     setIsMobileNavOpen(false);
@@ -404,18 +459,22 @@ export default function App() {
 
   const navItems = useMemo(
     () => [
-      { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
-      { id: 'ga', label: 'GA Scheduler', icon: <Cpu className="w-4 h-4" /> },
-      { id: 'exam-scheduler', label: 'Exam Scheduler', icon: <CalendarDays className="w-4 h-4" /> },
-      { id: 'seating', label: 'Seating Plan', icon: <Grid3X3 className="w-4 h-4" /> },
-      { id: 'conflicts', label: 'Conflict Report', icon: <AlertTriangle className="w-4 h-4" /> },
-      { id: 'departments', label: 'Departments', icon: <Building2 className="w-4 h-4" /> },
-      { id: 'subjects', label: 'Subjects', icon: <BookOpen className="w-4 h-4" /> },
-      { id: 'halls', label: 'Halls', icon: <DoorOpen className="w-4 h-4" /> },
-      { id: 'faculty', label: 'Faculty', icon: <Users className="w-4 h-4" /> },
-      { id: 'entities', label: 'Manage Data', icon: <Database className="w-4 h-4" /> },
-      { id: 'reports', label: 'Reports & Export', icon: <FileSpreadsheet className="w-4 h-4" /> },
-      { id: 'admin-management', label: 'Admin Management', icon: <UserCog className="w-4 h-4" /> },
+      { id: 'overview', group: 'Overview', label: 'Examination Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
+      { id: 'departments', group: 'Academic Setup', label: 'Department Management', icon: <Building2 className="w-4 h-4" /> },
+      { id: 'batches', group: 'Academic Setup', label: 'Batch Management', icon: <Layers className="w-4 h-4" /> },
+      { id: 'students', group: 'Academic Setup', label: 'Student Management', icon: <GraduationCap className="w-4 h-4" /> },
+      { id: 'subjects', group: 'Academic Setup', label: 'Subject Management', icon: <BookOpen className="w-4 h-4" /> },
+      { id: 'faculty', group: 'Academic Setup', label: 'Faculty Management', icon: <Users className="w-4 h-4" /> },
+      { id: 'halls', group: 'Academic Setup', label: 'Exam Hall Management', icon: <DoorOpen className="w-4 h-4" /> },
+      { id: 'exam-scheduler', group: 'Scheduling & Operations', label: 'Visual Exam Scheduler', icon: <CalendarDays className="w-4 h-4" /> },
+      { id: 'seating', group: 'Scheduling & Operations', label: 'Student Seating', icon: <Grid3X3 className="w-4 h-4" /> },
+      { id: 'invigilators', group: 'Scheduling & Operations', label: 'Invigilator Allocation', icon: <UserCheck className="w-4 h-4" /> },
+      { id: 'ga', group: 'Scheduling & Operations', label: 'GA Scheduler', icon: <Cpu className="w-4 h-4" /> },
+      { id: 'conflicts', group: 'Scheduling & Operations', label: 'Conflict Report', icon: <AlertTriangle className="w-4 h-4" /> },
+      { id: 'reports', group: 'Administration', label: 'Reports & Exports', icon: <FileSpreadsheet className="w-4 h-4" /> },
+      { id: 'entities', group: 'Administration', label: 'Bulk Data Manager', icon: <Database className="w-4 h-4" /> },
+      { id: 'admin-management', group: 'Administration', label: 'Admin Management', icon: <UserCog className="w-4 h-4" /> },
+      { id: 'settings', group: 'Administration', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
     ],
     []
   );
@@ -434,7 +493,7 @@ export default function App() {
         />
       }
     >
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex overflow-x-hidden">
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex overflow-x-clip">
         {isMobileNavOpen && (
           <div
             aria-hidden="true"
@@ -460,11 +519,13 @@ export default function App() {
           isMobileNavOpen={isMobileNavOpen}
           onCloseMobileNav={closeMobileNav}
           mobileNavRef={mobileNavRef}
+          collapsed={sidebarCollapsed}
+          onToggleCollapse={toggleSidebarCollapse}
         />
 
         <div className="flex-1 flex flex-col min-w-0">
-          <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0 no-print">
-            <div className="flex items-center gap-2.5 text-sm min-w-0">
+          <header className="sticky top-0 z-30 h-16 w-full bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0 no-print">
+            <div className="flex items-center gap-2.5 text-sm min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setIsMobileNavOpen(true)}
@@ -474,9 +535,17 @@ export default function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <span className="hidden sm:inline text-slate-600">ExamGrid</span>
-              <span className="hidden sm:inline text-slate-400">/</span>
-              <h1 className="font-semibold text-slate-900 truncate">{PAGE_TITLES[activeTab]}</h1>
+              <button
+                type="button"
+                onClick={() => setActiveTab('overview')}
+                className="hidden sm:inline shrink-0 whitespace-nowrap text-slate-600 hover:text-blue-700 cursor-pointer transition-colors"
+              >
+                ExamGrid
+              </button>
+              <span className="hidden sm:inline shrink-0 text-slate-400">/</span>
+              <span className="font-semibold text-slate-900 truncate min-w-0">
+                {PAGE_TITLES[activeTab] || 'Examination Control'}
+              </span>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -589,7 +658,15 @@ export default function App() {
             )}
 
             {isDataLoading ? (
-              <DashboardSkeleton />
+              <DashboardSkeleton
+                variant={
+                  activeTab === 'overview'
+                    ? 'overview'
+                    : activeTab === 'exam-scheduler' || activeTab === 'seating'
+                    ? 'scheduler'
+                    : 'table'
+                }
+              />
             ) : loadError && departmentRecords.length === 0 ? (
               <div className="bg-white border border-red-200 rounded-xl p-8 text-center space-y-3">
                 <p className="text-sm font-medium text-red-800">{loadError}</p>
@@ -602,7 +679,19 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <Suspense fallback={<DashboardSkeleton />}>
+              <Suspense
+                fallback={
+                  <DashboardSkeleton
+                    variant={
+                      activeTab === 'overview'
+                        ? 'overview'
+                        : activeTab === 'exam-scheduler' || activeTab === 'seating'
+                        ? 'scheduler'
+                        : 'table'
+                    }
+                  />
+                }
+              >
                 {activeTab === 'overview' && (
                   <OverviewDashboard
                     gaResult={gaResult}
@@ -615,6 +704,9 @@ export default function App() {
                     subjects={subjects}
                     policy={activePolicy}
                     availableDates={gaConfig.availableDates}
+                    optimizationRuns={optimizationRuns}
+                    adminEmail={adminEmail}
+                    adminUid={user?.uid || ''}
                     isGARunning={isGARunning}
                     onRunGA={handleRunGA}
                     onUpdateScheduledExam={handleUpdateScheduledExam}
@@ -654,6 +746,7 @@ export default function App() {
                     singleDaySession={singleDaySession}
                     onChangeSingleDaySession={setSingleDaySession}
                     onFinalizeSingleDaySchedule={handleFinalizeSingleDaySchedule}
+                    onNavigate={setActiveTab}
                   />
                 )}
 
@@ -696,6 +789,7 @@ export default function App() {
                     onSaveHallAllocation={handleSaveHallAllocation}
                     onDeleteHallAllocation={handleDeleteHallAllocation}
                     showError={showError}
+                    onNavigate={setActiveTab}
                   />
                 )}
 
@@ -703,9 +797,18 @@ export default function App() {
                   <ConflictReportView
                     gaResult={gaResult}
                     faculty={faculty}
+                    halls={halls}
+                    departments={departments}
+                    subjects={subjects}
+                    availableDates={gaConfig.availableDates}
+                    selectedDepartment={cohortFilter.department}
+                    selectedBatch={cohortFilter.batch}
                     latestSavedReport={latestConflictReport}
                     onSaveConflictReport={handleSaveConflictReport}
                     onOverrideFaculty={handleOverrideFaculty}
+                    onUpdateScheduledExam={handleUpdateScheduledExam}
+                    onNavigateToScheduler={() => setActiveTab('exam-scheduler')}
+                    onNavigate={setActiveTab}
                   />
                 )}
 
@@ -785,6 +888,7 @@ export default function App() {
                     onAddStudent={handleAddStudent}
                     onUpdateStudent={handleUpdateStudent}
                     onDeleteStudent={handleDeleteStudent}
+                    onNavigate={setActiveTab}
                   />
                 )}
 
@@ -794,8 +898,51 @@ export default function App() {
                     departments={departments}
                     batches={batches}
                     subjects={subjects}
+                    availableDates={gaConfig.availableDates}
                     activeDepartmentFilter={cohortFilter.department}
                     activeBatchFilter={cohortFilter.batch}
+                    onNavigate={setActiveTab}
+                  />
+                )}
+
+                {activeTab === 'batches' && (
+                  <BatchManagementView
+                    batches={batches}
+                    departments={departments}
+                    subjects={subjects}
+                    students={students}
+                    schedule={gaResult.schedule}
+                    onAddBatch={handleAddBatch}
+                    onEditBatch={handleEditBatch}
+                    onDeleteBatch={handleDeleteBatch}
+                    onNavigate={setActiveTab}
+                  />
+                )}
+
+                {activeTab === 'students' && (
+                  <StudentManagementView
+                    departments={departments}
+                    batches={batches}
+                    sectionsByDept={sectionsByDept}
+                    subjects={subjects}
+                    students={students}
+                    activeDepartmentFilter={cohortFilter.department}
+                    activeBatchFilter={cohortFilter.batch}
+                    onAddStudent={handleAddStudent}
+                    onUpdateStudent={handleUpdateStudent}
+                    onDeleteStudent={handleDeleteStudent}
+                    onNavigate={setActiveTab}
+                  />
+                )}
+
+                {activeTab === 'invigilators' && (
+                  <InvigilatorAllocationView
+                    schedule={gaResult.schedule}
+                    faculty={faculty}
+                    departments={departments}
+                    activeDepartmentFilter={cohortFilter.department}
+                    onOverrideFaculty={handleOverrideFaculty}
+                    onNavigate={setActiveTab}
                   />
                 )}
 
@@ -806,6 +953,18 @@ export default function App() {
                     showSuccess={showSuccess}
                     showError={showError}
                     requestDeleteConfirmation={requestDeleteConfirmation}
+                    onNavigate={setActiveTab}
+                  />
+                )}
+
+                {activeTab === 'settings' && (
+                  <SettingsView
+                    config={gaConfig}
+                    savedConfig={savedGAConfig}
+                    isSavingConfig={isSavingGAConfig}
+                    onChangeConfig={setGaConfig}
+                    onSaveConfig={handleSaveGAConfig}
+                    onNavigate={setActiveTab}
                   />
                 )}
               </Suspense>

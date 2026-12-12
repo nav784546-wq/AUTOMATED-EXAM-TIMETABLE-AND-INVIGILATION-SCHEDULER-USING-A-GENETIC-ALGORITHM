@@ -48,11 +48,13 @@ export function normalizeConflictsPayload(conflicts = {}) {
   const departmentGapViolations = clampInt(conflicts?.departmentGapViolations, 0, 10000, 0);
   const departmentIndependenceViolations = clampInt(conflicts?.departmentIndependenceViolations, 0, 10000, 0);
   const sessionConsistencyViolations = clampInt(conflicts?.sessionConsistencyViolations, 0, 10000, 0);
+  const sundayViolations = clampInt(conflicts?.sundayViolations, 0, 10000, 0);
   const computedHard =
     studentClashes +
     invigilatorConflicts +
     capacityViolations +
     hallDoubleBookings +
+    sundayViolations +
     departmentSameDayViolations +
     departmentGapViolations +
     departmentIndependenceViolations +
@@ -72,6 +74,7 @@ export function normalizeConflictsPayload(conflicts = {}) {
     capacityViolations,
     hallDoubleBookings,
     departmentWarnings,
+    sundayViolations,
     departmentSameDayViolations,
     departmentGapViolations,
     departmentIndependenceViolations,
@@ -88,10 +91,13 @@ export function buildFlaggedItems(schedule = []) {
       .filter(
         (item) =>
           item &&
+          !item.isHoliday &&
+          !item.isSunday &&
           (item.hasStudentClash ||
             item.hasInvigilatorConflict ||
             item.hasCapacityIssue ||
             item.hasHallDoubleBooking ||
+            item.hasSundayViolation ||
             item.hasDepartmentDateViolation ||
             item.hasDepartmentGapViolation ||
             item.hasDepartmentIndependenceViolation ||
@@ -364,6 +370,7 @@ export function buildOptimizationRunPayload({
       invigilatorConflicts: cleanConflicts.invigilatorConflicts,
       capacityViolations: cleanConflicts.capacityViolations,
       hallDoubleBookings: cleanConflicts.hallDoubleBookings,
+      sundayViolations: cleanConflicts.sundayViolations,
       departmentSameDayViolations: cleanConflicts.departmentSameDayViolations,
       departmentGapViolations: cleanConflicts.departmentGapViolations,
       departmentIndependenceViolations: cleanConflicts.departmentIndependenceViolations,

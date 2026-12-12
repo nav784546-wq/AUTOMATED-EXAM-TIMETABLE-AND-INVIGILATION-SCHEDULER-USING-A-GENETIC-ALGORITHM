@@ -170,10 +170,10 @@ test('4 & 5. Mandatory minimum two-day gap: accepts Nov 17 + Nov 20 (2 gap days)
   assert.equal(fullExact.departmentTimelines['BCA (AI & DS)'][1].completeGapDaysFromPrev, 2);
 
   const threeDayPattern = [
-    makeExam({ examId: 'ex1', subjectId: 's1', subjectCode: 'TAM101', subjectName: 'Tamil', department: 'BCA (AI & DS)', date: '2026-11-17' }),
-    makeExam({ examId: 'ex2', subjectId: 's2', subjectCode: 'ENG101', subjectName: 'English', department: 'BCA (AI & DS)', date: '2026-11-21' }),
-    makeExam({ examId: 'ex3', subjectId: 's3', subjectCode: 'MAT101', subjectName: 'Mathematics', department: 'BCA (AI & DS)', date: '2026-11-25' }),
-    makeExam({ examId: 'ex4', subjectId: 's4', subjectCode: 'CS101', subjectName: 'Computer Science', department: 'BCA (AI & DS)', date: '2026-11-29' }),
+    makeExam({ examId: 'ex1', subjectId: 's1', subjectCode: 'TAM101', subjectName: 'Tamil', department: 'BCA (AI & DS)', date: '2026-11-16' }),
+    makeExam({ examId: 'ex2', subjectId: 's2', subjectCode: 'ENG101', subjectName: 'English', department: 'BCA (AI & DS)', date: '2026-11-20' }),
+    makeExam({ examId: 'ex3', subjectId: 's3', subjectCode: 'MAT101', subjectName: 'Mathematics', department: 'BCA (AI & DS)', date: '2026-11-24' }),
+    makeExam({ examId: 'ex4', subjectId: 's4', subjectCode: 'CS101', subjectName: 'Computer Science', department: 'BCA (AI & DS)', date: '2026-11-28' }),
   ];
   const fullThree = validateCompleteExamTimetable(threeDayPattern, { departments, halls, faculty });
   assert.equal(fullThree.isValid, true);
@@ -277,3 +277,32 @@ test('10. JS GA + Batch Auto-Resolve honor 1-exam/day & min 2-day gap per depart
   assert.equal(plan.afterConflicts.totalHardViolations, 0);
   assert.equal(plan.afterConflicts.departmentGapViolations, 0);
 });
+
+test('11. Sunday exclusion is enforced in JS GA even when Sunday dates appear in availableDates', () => {
+  const subjects = [
+    { id: 's1', code: 'TAM1', name: 'Tamil', department: 'BCA (AI & DS)', departmentId: 'dept-aids', batch: '2024', semester: 3, section: 'Section A', enrolledCount: 40 },
+    { id: 's2', code: 'ENG1', name: 'English', department: 'BCA (AI & DS)', departmentId: 'dept-aids', batch: '2024', semester: 3, section: 'Section A', enrolledCount: 40 },
+    { id: 's3', code: 'MAT1', name: 'Mathematics', department: 'BCA (AI & DS)', departmentId: 'dept-aids', batch: '2024', semester: 3, section: 'Section A', enrolledCount: 40 },
+  ];
+  const exams = subjects.map((s) => ({ id: `ex-${s.id}`, subjectId: s.id }));
+
+  const gaRes = runGeneticAlgorithm(
+    exams,
+    subjects,
+    halls,
+    faculty,
+    [],
+    {
+      populationSize: 30,
+      generations: 40,
+      availableDates: ['2026-12-11', '2026-12-13', '2026-12-14', '2026-12-17', '2026-12-20'],
+      constraintConfig: DEFAULT_SCHEDULING_POLICY,
+    },
+    { departments }
+  );
+
+  assert.equal(gaRes.conflicts.sundayViolations, 0);
+  assert.equal(gaRes.conflicts.totalHardViolations, 0);
+  assert.ok(gaRes.schedule.every((row) => new Date(`${row.date}T00:00:00Z`).getUTCDay() !== 0));
+});
+

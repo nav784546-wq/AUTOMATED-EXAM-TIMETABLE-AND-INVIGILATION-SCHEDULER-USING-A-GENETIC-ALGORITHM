@@ -7,6 +7,7 @@ import {
   getAvailableBatches,
   getAvailableSemesters,
   buildDepartmentExamDistribution,
+  computeOverviewAnalytics,
   resolveItemSemester,
 } from './dashboardMetrics.js';
 
@@ -237,5 +238,88 @@ test('dashboardMetrics strictly filters schedule, summary KPIs, and department c
   assert.equal(summary2024.totalScheduledExams, 1);
   assert.equal(summary2024.totalStudents, 1);
   assert.equal(summary2024.pendingInvigilations, 0);
+  assert.equal(summary2024.totalBatches, 1);
+  assert.equal(summary2024.totalSubjects, 0);
 });
+
+test('computeDashboardSummary reports totalBatches and totalSubjects accurately', () => {
+  const summary = computeDashboardSummary({
+    schedule: [],
+    halls: [],
+    faculty: [],
+    students: [{ id: 'st1', batch: '2024' }],
+    departments: ['BCA'],
+    batches: ['2024', '2025'],
+    subjects: [
+      { id: 's1', department: 'BCA', batch: '2024' },
+      { id: 's2', department: 'BCA', batch: '2026' },
+    ],
+  });
+  assert.equal(summary.totalBatches, 3);
+  assert.equal(summary.totalSubjects, 2);
+});
+
+test('computeOverviewAnalytics computes student distributions, FN/AN split, hall utilization, and Sunday-aware calendar', () => {
+  const analytics = computeOverviewAnalytics({
+    schedule: [
+      {
+        examId: 'e1',
+        subjectCode: 'TAM',
+        subjectName: 'Tamil',
+        department: 'BCA',
+        batch: '2024',
+        date: '2026-12-12', // Saturday
+        session: 'FN (09:30 - 12:30)',
+        hallId: 'h1',
+        hallNumber: 'H-101',
+        enrolledCount: 45,
+        hallCapacity: 60,
+      },
+      {
+        examId: 'e2',
+        subjectCode: 'ENG',
+        subjectName: 'English',
+        department: 'BCA',
+        batch: '2025',
+        date: '2026-12-14', // Monday (12-13 is Sunday)
+        session: 'AN (14:00 - 17:00)',
+        hallId: 'h1',
+        hallNumber: 'H-101',
+        enrolledCount: 30,
+        hallCapacity: 60,
+      },
+    ],
+    students: [
+      { id: 'st1', department: 'BCA', batch: '2024' },
+      { id: 'st2', department: 'BCA', batch: '2024' },
+      { id: 'st3', department: 'BCA', batch: '2025' },
+    ],
+    subjects: [
+      { id: 's1', department: 'BCA', batch: '2024' },
+      { id: 's2', department: 'BCA', batch: '2025' },
+    ],
+    halls: [{ id: 'h1', hallNumber: 'H-101', building: 'Main', capacity: 60, available: true }],
+    departments: ['BCA'],
+    batches: ['2024', '2025'],
+    availableDates: ['2026-12-12', '2026-12-13', '2026-12-14'],
+    selectedDepartment: 'ALL',
+    selectedBatch: 'ALL',
+  });
+
+  assert.equal(analytics.scopedStudentCount, 3);
+  assert.deepEqual(analytics.studentByDepartment[0].count, 3);
+  assert.equal(analytics.studentByBatch.find((b) => b.batch === '2024').count, 2);
+  assert.equal(analytics.studentByBatch.find((b) => b.batch === '2025').count, 1);
+  assert.equal(analytics.sessionDistribution.fnCount, 1);
+  assert.equal(analytics.sessionDistribution.anCount, 1);
+  assert.equal(analytics.sessionDistribution.fnPercent, 50);
+  assert.equal(analytics.hallUtilization[0].peakEnrolled, 45);
+  assert.equal(analytics.hallUtilization[0].utilizationPct, 75);
+
+  const sunday = analytics.calendarDays.find((d) => d.iso === '2026-12-13');
+  assert.equal(sunday.isSunday, true);
+  assert.equal(sunday.totalExams, 0);
+  assert.equal(analytics.upcomingExams.length, 2);
+});
+
 

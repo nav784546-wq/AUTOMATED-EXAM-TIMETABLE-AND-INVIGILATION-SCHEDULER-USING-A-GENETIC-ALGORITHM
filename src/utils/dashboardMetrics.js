@@ -3,6 +3,7 @@
  * DashboardSummary, and DashboardWidget.
  */
 import { normalizeCohortKey, resolveItemBatch } from './batchSubjectSync.js';
+import { enumerateDatesInRange, hasExamConflict } from './scheduleHelpers.js';
 
 export function abbreviateDepartment(departmentName) {
   const name = String(departmentName || '').trim();
@@ -18,6 +19,8 @@ export function computeDashboardSummary({
   faculty = [],
   students = [],
   departments = [],
+  batches = [],
+  subjects = [],
 }) {
   const facultyById = new Map(faculty.map((f) => [f.id, f]));
 
@@ -40,6 +43,18 @@ export function computeDashboardSummary({
     return false;
   }).length;
 
+  const batchSet = new Set(
+    (batches || []).map((b) => String(b || '').trim()).filter(Boolean)
+  );
+  for (const s of subjects || []) {
+    const b = String(s?.batch || '').trim();
+    if (b) batchSet.add(b);
+  }
+  for (const st of students || []) {
+    const b = String(st?.batch || '').trim();
+    if (b) batchSet.add(b);
+  }
+
   return {
     totalScheduledExams,
     availableClassrooms,
@@ -48,6 +63,8 @@ export function computeDashboardSummary({
     totalStudents: students.length,
     activeDepartments: departments.length,
     totalFaculty: faculty.length,
+    totalBatches: batchSet.size,
+    totalSubjects: subjects.length,
   };
 }
 
@@ -98,6 +115,7 @@ export function computeScopedDashboardSummary({
   faculty = [],
   students = [],
   departments = [],
+  batches = [],
   subjects = [],
   conflicts = {},
   selectedDepartment = 'ALL',
@@ -134,12 +152,29 @@ export function computeScopedDashboardSummary({
       })
     : students;
 
+  const filteredSubjects = isFiltered
+    ? (subjects || []).filter((sub) => {
+        if (selectedDepartment !== 'ALL' && sub.department !== selectedDepartment) {
+          return false;
+        }
+        if (batchKey && batchKey !== 'all' && normalizeCohortKey(sub.batch) !== batchKey) {
+          return false;
+        }
+        if (selectedSemester !== 'ALL' && sub.semester !== undefined && sub.semester !== null) {
+          return Number(sub.semester) === Number(selectedSemester);
+        }
+        return true;
+      })
+    : subjects;
+
   const base = computeDashboardSummary({
     schedule: filteredSchedule,
     halls,
     faculty,
     students: filteredStudents,
     departments,
+    batches,
+    subjects: filteredSubjects,
   });
 
   if (!isFiltered) {
@@ -166,6 +201,7 @@ export function computeScopedDashboardSummary({
       item.hasInvigilatorConflict ||
       item.hasCapacityIssue ||
       item.hasHallDoubleBooking ||
+      item.hasSundayViolation ||
       item.hasDepartmentDateViolation ||
       item.hasDepartmentGapViolation ||
       item.hasDepartmentIndependenceViolation ||
@@ -273,4 +309,160 @@ export function buildDepartmentExamDistribution({
     scheduledExams: stats.scheduledExams,
     enrolledStudents: stats.enrolledStudents,
   }));
+}
+
+export function computeOverviewAnalytics({
+  schedule = [],
+  students = [],
+  subjects = [],
+  halls = [],
+  departments = [],
+  batches = [],
+  availableDates = [],
+  selectedDepartment = 'ALL',
+  selectedBatch = 'ALL',
+  selectedSemester = 'ALL',
+}) {
+  const batchKey = normalizeCohortKey(selectedBatch);
+  const scopedSchedule = filterScheduleByDepartmentAndSemester({
+    schedule,
+    subjects,
+    department: selectedDepartment,
+    semester: selectedSemester,
+    batch: selectedBatch,
+  });
+
+  const scopedStudents = (students || []).filter((st) => {
+    if (selectedDepartment !== 'ALL' && st.department !== selectedDepartment) return false;
+    if (batchKey && batchKey !== 'all' && normalizeCohortKey(st.batch) !== batchKey) return false;
+    if (
+      selectedSemester !== 'ALL' &&
+      st.semester !== undefined &&
+      st.semester !== null &&
+      Number(st.semester) !== Number(selectedSemester)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  // Department-wise student distribution (filtered by selectedBatch / semester only so users can click any dept)
+  const deptCounts = new Map();
+  for (const dept of departments || []) {
+    const name = typeof dept === 'string' ? dept : dept?.name;
+    if (name) deptCounts.set(name, 0);
+  }
+  for (const st of students || []) {
+    if (batchKey && batchKey !== 'all' && normalizeCohortKey(st.batch) !== batchKey) continue;
+    const dept = st.department || 'Unassigned';
+    deptCounts.set(dept, (deptCounts.get(dept) || 0) + 1);
+  }
+  const studentByDepartment = Array.from(deptCounts.entries()).map(([department, count]) => ({
+    department,
+    shortDept: abbreviateDepartment(department),
+    count,
+  }));
+
+  // Batch-wise student distribution (respects selectedDepartment)
+  const batchCounts = new Map();
+  for (const b of batches || []) {
+    const val = String(b || '').trim();
+    if (val) batchCounts.set(val, 0);
+  }
+  for (const st of students || []) {
+    if (selectedDepartment !== 'ALL' && st.department !== selectedDepartment) continue;
+    const b = String(st.batch || 'Unassigned').trim();
+    batchCounts.set(b, (batchCounts.get(b) || 0) + 1);
+  }
+  const studentByBatch = Array.from(batchCounts.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([batch, count]) => ({ batch, count }));
+
+  // FN vs AN Session Distribution
+  let fnCount = 0;
+  let anCount = 0;
+  for (const item of scopedSchedule) {
+    if (String(item.session || '').startsWith('FN')) fnCount += 1;
+    else if (String(item.session || '').startsWith('AN')) anCount += 1;
+  }
+  const sessionTotal = fnCount + anCount;
+  const sessionDistribution = {
+    fnCount,
+    anCount,
+    total: sessionTotal,
+    fnPercent: sessionTotal > 0 ? Math.round((fnCount / sessionTotal) * 100) : 0,
+    anPercent: sessionTotal > 0 ? Math.round((anCount / sessionTotal) * 100) : 0,
+  };
+
+  // Hall utilization chart data (peak slot fill rate per hall)
+  const hallSlotTotals = new Map();
+  for (const item of scopedSchedule) {
+    if (!item.hallNumber) continue;
+    const key = `${item.hallNumber}||${item.date}||${item.session}`;
+    hallSlotTotals.set(key, (hallSlotTotals.get(key) || 0) + Number(item.enrolledCount || 0));
+  }
+  const hallUtilization = (halls || []).map((hall) => {
+    const hallExams = scopedSchedule.filter(
+      (ex) => ex.hallId === hall.id || ex.hallNumber === hall.hallNumber
+    );
+    let peakEnrolled = 0;
+    for (const ex of hallExams) {
+      const slotLoad = hallSlotTotals.get(`${hall.hallNumber}||${ex.date}||${ex.session}`) || 0;
+      if (slotLoad > peakEnrolled) peakEnrolled = slotLoad;
+    }
+    const cap = Number(hall.capacity || 0);
+    const utilizationPct = cap > 0 ? Math.min(100, Math.round((peakEnrolled / cap) * 100)) : 0;
+    return {
+      id: hall.id,
+      hallNumber: hall.hallNumber,
+      building: hall.building || '',
+      capacity: cap,
+      available: Boolean(hall.available),
+      examCount: hallExams.length,
+      peakEnrolled,
+      utilizationPct,
+    };
+  });
+
+  // Calendar days across active window (preserving Sundays as holidays)
+  const dateEntries = enumerateDatesInRange(scopedSchedule, { availableDates });
+  const examsByDate = new Map();
+  for (const item of scopedSchedule) {
+    if (!item.date) continue;
+    if (!examsByDate.has(item.date)) examsByDate.set(item.date, []);
+    examsByDate.get(item.date).push(item);
+  }
+  const calendarDays = dateEntries.map((entry) => {
+    const dayExams = examsByDate.get(entry.iso) || [];
+    return {
+      ...entry,
+      totalExams: dayExams.length,
+      fnExams: dayExams.filter((ex) => String(ex.session || '').startsWith('FN')).length,
+      anExams: dayExams.filter((ex) => String(ex.session || '').startsWith('AN')).length,
+      hasConflict: dayExams.some((ex) => hasExamConflict(ex)),
+      exams: dayExams,
+    };
+  });
+
+  // Chronological upcoming exams
+  const upcomingExams = [...scopedSchedule]
+    .filter((ex) => !ex.isHoliday && !ex.isSunday)
+    .sort((a, b) => {
+      const d = String(a.date || '').localeCompare(String(b.date || ''));
+      if (d !== 0) return d;
+      const sa = String(a.session || '').startsWith('FN') ? 0 : 1;
+      const sb = String(b.session || '').startsWith('FN') ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''));
+    });
+
+  return {
+    scopedStudentCount: scopedStudents.length,
+    studentByDepartment,
+    studentByBatch,
+    sessionDistribution,
+    hallUtilization,
+    calendarDays,
+    upcomingExams,
+  };
 }

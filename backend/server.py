@@ -443,6 +443,7 @@ def compute_schedule_conflicts(
         faculty=faculty_list,
         policy=active_policy,
     )
+    sunday_ids = set(validation["sundayScheduling"]["violatingExamIds"])
     same_day_ids = set(validation["oneExamPerDay"]["violatingExamIds"])
     gap_ids = set(validation["minimumExamGap"]["violatingExamIds"])
     indep_ids = set(validation["departmentIndependence"]["violatingExamIds"])
@@ -475,6 +476,7 @@ def compute_schedule_conflicts(
             (inv_id and inv_slot_counts.get((slot, inv_id), 0) > 1)
             or (fac is not None and not bool(fac.get("available", 1)))
         )
+        has_sunday_violation = eid in sunday_ids
         has_dept_date_violation = eid in same_day_ids
         has_dept_gap_violation = eid in gap_ids
         has_dept_indep_violation = eid in indep_ids
@@ -500,6 +502,7 @@ def compute_schedule_conflicts(
         cloned["hasInvigilatorConflict"] = has_inv_conflict
         cloned["hasCapacityIssue"] = has_cap_issue
         cloned["hasHallDoubleBooking"] = has_hall_double
+        cloned["hasSundayViolation"] = has_sunday_violation
         cloned["hasDepartmentDateViolation"] = has_dept_date_violation
         cloned["hasDepartmentGapViolation"] = has_dept_gap_violation
         cloned["hasDepartmentIndependenceViolation"] = has_dept_indep_violation
@@ -515,6 +518,7 @@ def compute_schedule_conflicts(
         variance = sum((c - mean) ** 2 for c in counts) / len(counts)
         workload_std_dev = round(variance ** 0.5, 2)
 
+    sunday_violations = validation["counts"]["sundayViolations"]
     dept_same_day_violations = validation["counts"]["departmentSameDayViolations"]
     dept_gap_violations = validation["counts"]["departmentGapViolations"]
     dept_indep_violations = validation["counts"]["departmentIndependenceViolations"]
@@ -525,6 +529,7 @@ def compute_schedule_conflicts(
         + invigilator_conflicts
         + capacity_violations
         + hall_double_bookings
+        + sunday_violations
         + dept_same_day_violations
         + dept_gap_violations
         + dept_indep_violations
@@ -537,6 +542,7 @@ def compute_schedule_conflicts(
         "invigilatorConflicts": invigilator_conflicts,
         "capacityViolations": capacity_violations,
         "hallDoubleBookings": hall_double_bookings,
+        "sundayViolations": sunday_violations,
         "departmentSameDayViolations": dept_same_day_violations,
         "departmentGapViolations": dept_gap_violations,
         "departmentIndependenceViolations": dept_indep_violations,
@@ -559,6 +565,7 @@ def save_conflict_report_for_schedule(conn, schedule_id, schedule_list, conflict
         or item.get("hasInvigilatorConflict")
         or item.get("hasCapacityIssue")
         or item.get("hasHallDoubleBooking")
+        or item.get("hasSundayViolation")
         or item.get("hasDepartmentDateViolation")
         or item.get("hasDepartmentGapViolation")
         or item.get("hasDepartmentIndependenceViolation")
@@ -1912,6 +1919,15 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 faculty=facs,
                 policy=effective_policy,
             )
+            if validation["counts"]["sundayViolations"] > 0:
+                conn.close()
+                msg = (
+                    validation["sundayScheduling"]["violations"][0]["message"]
+                    if validation["sundayScheduling"]["violations"]
+                    else "Examinations cannot be scheduled on Sundays (HOLIDAY – SUNDAY)."
+                )
+                self.send_json({"error": msg, "detail": msg, "validation": validation}, status=422)
+                return
             if body.get("strictValidation") and not validation["isValid"] and not allow_override:
                 conn.close()
                 msg = validation["warnings"][0] if validation["warnings"] else "Schedule violates active department exam date policy."
@@ -2091,6 +2107,15 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 faculty=all_facs,
                 policy=policy,
             )
+            if validation["counts"]["sundayViolations"] > 0:
+                conn.close()
+                msg = (
+                    validation["sundayScheduling"]["violations"][0]["message"]
+                    if validation["sundayScheduling"]["violations"]
+                    else "Examinations cannot be scheduled on Sundays (HOLIDAY – SUNDAY)."
+                )
+                self.send_json({"error": msg, "detail": msg, "validation": validation}, status=422)
+                return
             dept_violation_count = (
                 validation["counts"]["sessionConsistencyViolations"]
                 + validation["counts"]["departmentSameDayViolations"]
@@ -2747,6 +2772,21 @@ class ExamGridRequestHandler(BaseHTTPRequestHandler):
                 faculty=all_facs,
                 policy=policy,
             )
+            if exam_id in set(validation["sundayScheduling"]["violatingExamIds"]) or (
+                validation["counts"]["sundayViolations"] > prev_validation["counts"]["sundayViolations"]
+            ):
+                conn.close()
+                sunday_warn = next(
+                    (
+                        v["message"]
+                        for v in validation["sundayScheduling"]["violations"]
+                        if exam_id in (v.get("examIds") or [])
+                    ),
+                    "Invalid Schedule: Examinations cannot be scheduled on Sundays (HOLIDAY – SUNDAY).",
+                )
+                self.send_json({"error": sunday_warn, "detail": sunday_warn, "validation": validation}, status=422)
+                return
+
             dept_violation_ids = (
                 set(validation["batchSessionConsistency"]["violatingExamIds"])
                 | set(validation["oneExamPerDay"]["violatingExamIds"])

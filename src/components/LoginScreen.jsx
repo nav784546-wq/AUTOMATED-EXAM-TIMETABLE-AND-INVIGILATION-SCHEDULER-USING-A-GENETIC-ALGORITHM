@@ -109,12 +109,12 @@ export const LoginScreen = ({ initialEmail = '', initialResetSuccess = false }) 
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center px-4 py-12">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 shadow-sm">
         <div className="flex items-center gap-3 mb-6">
-          <div className="w-10 h-10 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+          <div className="w-10 h-10 rounded-lg bg-[#0F172A] text-white flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5 text-blue-400" />
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-slate-900 tracking-tight">
-              ExamGrid GA
+              ExamGrid
             </h1>
             <p className="text-xs text-slate-500">Examination Controller Portal</p>
           </div>

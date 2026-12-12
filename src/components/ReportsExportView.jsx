@@ -9,14 +9,24 @@ import { downloadTimetablePDF } from '../utils/timetablePrintPdf.js';
 import { getSessionBadgeClasses } from '../utils/sessionStyles.js';
 import { PrintableTimetableView } from './PrintableTimetableView.jsx';
 import { filterScheduleByDepartmentAndBatch, resolveItemBatch } from '../utils/batchSubjectSync.js';
+import {
+  expandScheduleWithSundayHolidays,
+  getWeekdayName,
+  SUNDAY_HOLIDAY_LABEL,
+  enumerateDatesInRange,
+} from '../utils/scheduleHelpers.js';
+import { formatDisplayDate, parseExamDate } from '../utils/conflictEvaluator.js';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 export const ReportsExportView = ({
   gaResult,
   departments = [],
   batches = [],
   subjects = [],
+  availableDates: configDates = [],
   activeDepartmentFilter,
   activeBatchFilter,
+  onNavigate,
 }) => {
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState(activeDepartmentFilter || 'ALL');
@@ -61,8 +71,12 @@ export const ReportsExportView = ({
   }, [batches, schedule, subjectById]);
 
   const availableDates = useMemo(() => {
+    const calendarDates = enumerateDatesInRange(schedule, { availableDates: configDates });
+    if (calendarDates.length > 0) {
+      return calendarDates.map((d) => d.iso);
+    }
     return Array.from(new Set(schedule.map((r) => r.date).filter(Boolean))).sort();
-  }, [schedule]);
+  }, [schedule, configDates]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -86,8 +100,36 @@ export const ReportsExportView = ({
     });
   }, [schedule, subjects, subjectById, search, deptFilter, batchFilter, dateFilter]);
 
+  const displayedReportRows = useMemo(() => {
+    if (search.trim()) return filteredRows;
+    const expanded = expandScheduleWithSundayHolidays(filteredRows, {
+      availableDates: dateFilter === 'ALL' ? configDates : [],
+    });
+    if (dateFilter !== 'ALL') {
+      const parsedFilter = parseExamDate(dateFilter);
+      if (parsedFilter?.isSunday) {
+        return expandScheduleWithSundayHolidays([], {
+          startDate: parsedFilter.iso,
+          endDate: parsedFilter.iso,
+        });
+      }
+      return filteredRows;
+    }
+    return expanded;
+  }, [filteredRows, search, dateFilter, configDates]);
+
   return (
     <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Administration' },
+          { label: 'Reports and Exports' },
+        ]}
+        onNavigate={onNavigate}
+        title="Reports & Timetable Exports"
+        description="Filter examination timetables by department, academic batch, or exam date and export print-ready PDF, Excel, or CSV reports."
+      />
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 no-print">
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <div className="relative w-full sm:w-56">
@@ -140,11 +182,14 @@ export const ReportsExportView = ({
             className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono"
           >
             <option value="ALL">All Exam Dates</option>
-            {availableDates.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
+            {availableDates.map((d) => {
+              const parsed = parseExamDate(d);
+              return (
+                <option key={d} value={d}>
+                  {parsed?.isSunday ? `${d} (Sun · HOLIDAY)` : d}
+                </option>
+              );
+            })}
           </select>
         </div>
 
@@ -200,6 +245,7 @@ export const ReportsExportView = ({
                       orientation: 'landscape',
                       departmentFilter: deptFilter,
                       academicBatch: batchFilter !== 'ALL' ? batchFilter : undefined,
+                      availableDates: configDates,
                     });
                     setExportFeedback({
                       type: 'success',
@@ -221,7 +267,11 @@ export const ReportsExportView = ({
           )}
           <button
             type="button"
-            onClick={() => downloadTimetableCSV(filteredRows, 'examgrid_full_timetable.csv')}
+            onClick={() =>
+              downloadTimetableCSV(filteredRows, 'examgrid_full_timetable.csv', {
+                availableDates: configDates,
+              })
+            }
             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
@@ -238,6 +288,7 @@ export const ReportsExportView = ({
                   exportScope: deptFilter !== 'ALL' ? 'CURRENT' : 'ALL',
                   currentDepartment: deptFilter,
                   academicBatch: batchFilter !== 'ALL' ? batchFilter : undefined,
+                  availableDates: configDates,
                 });
                 if (res.warnings?.length) {
                   setExportFeedback({
@@ -280,6 +331,7 @@ export const ReportsExportView = ({
           allScheduleCount={schedule.length}
           departmentFilter={deptFilter}
           batchFilter={batchFilter}
+          availableDates={configDates}
           onClearFilters={() => {
             setSearch('');
             setDeptFilter('ALL');
@@ -307,6 +359,7 @@ export const ReportsExportView = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 font-medium text-slate-600">
                 <th className="py-3 px-4 whitespace-nowrap">Date</th>
+                <th className="py-3 px-4 whitespace-nowrap">Day</th>
                 <th className="py-3 px-4 whitespace-nowrap">Session</th>
                 <th className="py-3 px-4 whitespace-nowrap">Course Code</th>
                 <th className="py-3 px-4">Subject Name</th>
@@ -320,49 +373,84 @@ export const ReportsExportView = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredRows.length === 0 ? (
+              {displayedReportRows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-8 text-center text-slate-600">
+                  <td colSpan={12} className="py-8 text-center text-slate-600">
                     No scheduled examinations match the selected filters.
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((row) => (
-                  <tr key={row.examId} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
-                      {formatExcelDateDDMMYYYY(row.date) || row.date}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[11px] font-semibold ${getSessionBadgeClasses(
-                          row.session
-                        )}`}
+                displayedReportRows.map((row) => {
+                  if (row.isHoliday) {
+                    return (
+                      <tr
+                        key={row.examId}
+                        data-testid={`reports-sunday-row-${row.date}`}
+                        className="bg-red-50 text-red-700 font-semibold"
                       >
-                        {row.session}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">{row.subjectCode}</td>
-                    <td className="py-3 px-4 font-medium text-slate-900">{row.subjectName}</td>
-                    <td className="py-3 px-4 text-slate-700">{row.department}</td>
-                    <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{row.batch || '—'}</td>
-                    <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
-                      {row.enrolledCount}
-                    </td>
-                    <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">{row.hallNumber}</td>
-                    <td className="py-3 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{row.hallCapacity}</td>
-                    <td className="py-3 px-4">
-                      <span className="font-medium text-slate-900">{row.invigilatorName}</span>
-                      <span className="text-slate-600"> ({row.invigilatorDept})</span>
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      {row.hasStudentClash || row.hasInvigilatorConflict || row.hasCapacityIssue || row.hasHallDoubleBooking ? (
-                        <span className="inline-flex items-center gap-1 text-red-700 font-medium">Conflict</span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">Verified</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                        <td className="py-3 px-4 font-mono whitespace-nowrap">
+                          {formatExcelDateDDMMYYYY(row.date) || formatDisplayDate(row.date)}
+                        </td>
+                        <td className="py-3 px-4 whitespace-nowrap">Sunday</td>
+                        <td className="py-3 px-4 font-mono whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 font-mono whitespace-nowrap">—</td>
+                        <td className="py-3 px-4">{row.subjectName || SUNDAY_HOLIDAY_LABEL}</td>
+                        <td className="py-3 px-4 whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 text-right font-mono whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 text-right font-mono whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 whitespace-nowrap">—</td>
+                        <td className="py-3 px-4 whitespace-nowrap">{SUNDAY_HOLIDAY_LABEL}</td>
+                      </tr>
+                    );
+                  }
+                  const hasViolation =
+                    row.hasStudentClash ||
+                    row.hasInvigilatorConflict ||
+                    row.hasCapacityIssue ||
+                    row.hasHallDoubleBooking ||
+                    row.hasSundayViolation;
+                  return (
+                    <tr key={row.examId} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-mono font-medium text-slate-900 whitespace-nowrap">
+                        {formatExcelDateDDMMYYYY(row.date) || row.date}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
+                        {getWeekdayName(row.date) || '—'}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[11px] font-semibold ${getSessionBadgeClasses(
+                            row.session
+                          )}`}
+                        >
+                          {row.session}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono text-slate-600 whitespace-nowrap">{row.subjectCode}</td>
+                      <td className="py-3 px-4 font-medium text-slate-900">{row.subjectName}</td>
+                      <td className="py-3 px-4 text-slate-700">{row.department}</td>
+                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">{row.batch || '—'}</td>
+                      <td className="py-3 px-4 text-right font-mono font-medium text-slate-900 whitespace-nowrap">
+                        {row.enrolledCount}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">{row.hallNumber}</td>
+                      <td className="py-3 px-4 text-right font-mono text-slate-600 whitespace-nowrap">{row.hallCapacity}</td>
+                      <td className="py-3 px-4">
+                        <span className="font-medium text-slate-900">{row.invigilatorName}</span>
+                        <span className="text-slate-600"> ({row.invigilatorDept})</span>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        {hasViolation ? (
+                          <span className="inline-flex items-center gap-1 text-red-700 font-medium">Conflict</span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">Verified</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -375,6 +463,7 @@ export const ReportsExportView = ({
         allScheduleCount={schedule.length}
         departmentFilter={deptFilter}
         batchFilter={batchFilter}
+        availableDates={configDates}
       />
         </>
       )}

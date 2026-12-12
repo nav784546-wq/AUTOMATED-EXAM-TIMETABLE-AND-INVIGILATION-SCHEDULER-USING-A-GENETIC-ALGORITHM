@@ -1,4 +1,5 @@
 import { DEFAULT_EXAM_DATES } from './seedData.js';
+import { isSundayDate } from './conflictEvaluator.js';
 
 export const GA_PARAM_SPECS = {
   populationSize: {
@@ -307,6 +308,9 @@ export function validateGAParameters(params = {}) {
       : [];
     if (validDates.length === 0) {
       errors.availableDates = 'At least one valid exam date (YYYY-MM-DD) is required.';
+    } else if (!validDates.some((d) => !isSundayDate(d))) {
+      errors.availableDates =
+        'At least one non-Sunday examination date (Mon–Sat) is required because Sundays are holidays.';
     }
   }
 

@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 
@@ -73,6 +73,33 @@ def format_display_date(date_val: Any) -> str:
     if parsed is not None:
         return parsed.strftime("%d.%m.%Y")
     return str(date_val or "").strip()
+
+
+WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def is_sunday_date(date_val: Any) -> bool:
+    parsed = parse_exam_date(date_val)
+    if parsed is None:
+        return False
+    return parsed.weekday() == 6
+
+
+def get_weekday_name(date_val: Any) -> str:
+    parsed = parse_exam_date(date_val)
+    if parsed is None:
+        return ""
+    return WEEKDAY_NAMES[parsed.weekday()]
+
+
+def get_next_eligible_non_sunday_date(date_val: Any) -> str:
+    parsed = parse_exam_date(date_val)
+    if parsed is None:
+        return str(date_val or "").strip()
+    cur = parsed
+    while cur.weekday() == 6:
+        cur = cur + timedelta(days=1)
+    return cur.isoformat()
 
 
 def short_session_label(session_val: Any) -> str:
@@ -646,6 +673,51 @@ def validate_batch_session_consistency(
     }
 
 
+def validate_no_sunday_exams(
+    schedule: List[Dict[str, Any]],
+    departments: Optional[List[Any]] = None,
+    subjects: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    subjects_map = {s["id"]: s for s in (subjects or []) if isinstance(s, dict) and s.get("id")}
+    lookup = _build_department_lookup(departments)
+    violations: List[Dict[str, Any]] = []
+    violating_exam_ids: set = set()
+
+    for idx, item in enumerate(schedule or []):
+        if not isinstance(item, dict) or item.get("isHoliday") or item.get("isSunday"):
+            continue
+        parsed_date = parse_exam_date(item.get("date"))
+        if parsed_date is None or parsed_date.weekday() != 6:
+            continue
+        eid = _exam_uid(item, idx)
+        violating_exam_ids.add(eid)
+        canon_dept, dept_display = resolve_department_identity(item, departments, subjects_map, lookup)
+        sub_label = _format_subject_label(item, subjects_map)
+        date_fmt = parsed_date.strftime("%d.%m.%Y")
+        violations.append({
+            "type": "SUNDAY_HOLIDAY",
+            "departmentKey": canon_dept,
+            "department": dept_display,
+            "date": parsed_date.isoformat(),
+            "displayDate": date_fmt,
+            "examIds": [eid],
+            "subjects": [sub_label],
+            "sessions": [short_session_label(item.get("session"))],
+            "message": (
+                f"Invalid Schedule: {sub_label} ({dept_display}) is scheduled on Sunday ({date_fmt}). "
+                "Examinations cannot be scheduled on Sundays (HOLIDAY – SUNDAY)."
+            ),
+        })
+
+    return {
+        "valid": len(violations) == 0,
+        "enabled": True,
+        "violations": violations,
+        "violatingExamIds": sorted(violating_exam_ids),
+        "count": len(violations),
+    }
+
+
 def validate_complete_exam_timetable(
     schedule: List[Dict[str, Any]],
     departments: Optional[List[Any]] = None,
@@ -656,11 +728,16 @@ def validate_complete_exam_timetable(
     policy: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     pol = normalize_scheduling_policy(policy)
-    batch_session = validate_batch_session_consistency(schedule, departments, subjects)
-    one_per_day = validate_one_exam_per_department_per_day(schedule, departments, subjects, pol)
-    min_gap = validate_minimum_exam_gap(schedule, departments, subjects, pol)
-    independence = validate_department_independence(schedule, departments, subjects, pol)
-    student_res = validate_student_exam_conflicts(schedule, subjects, students, pol, departments)
+    clean_schedule = [
+        item for item in (schedule or [])
+        if isinstance(item, dict) and not item.get("isHoliday") and not item.get("isSunday")
+    ]
+    sunday_res = validate_no_sunday_exams(clean_schedule, departments, subjects)
+    batch_session = validate_batch_session_consistency(clean_schedule, departments, subjects)
+    one_per_day = validate_one_exam_per_department_per_day(clean_schedule, departments, subjects, pol)
+    min_gap = validate_minimum_exam_gap(clean_schedule, departments, subjects, pol)
+    independence = validate_department_independence(clean_schedule, departments, subjects, pol)
+    student_res = validate_student_exam_conflicts(clean_schedule, subjects, students, pol, departments)
 
     halls_map = {h["id"]: h for h in (halls or []) if isinstance(h, dict) and h.get("id")}
     fac_map = {f["id"]: f for f in (faculty or []) if isinstance(f, dict) and f.get("id")}
@@ -668,9 +745,7 @@ def validate_complete_exam_timetable(
 
     hall_slot_counts: Dict[Tuple[str, str], int] = {}
     inv_slot_counts: Dict[Tuple[str, str], int] = {}
-    for item in schedule or []:
-        if not isinstance(item, dict):
-            continue
+    for item in clean_schedule:
         slot = f"{item.get('date', '')}|{item.get('session', '')}"
         if item.get("hallId"):
             hall_slot_counts[(slot, item["hallId"])] = hall_slot_counts.get((slot, item["hallId"]), 0) + 1
@@ -684,9 +759,7 @@ def validate_complete_exam_timetable(
     resource_violations: List[Dict[str, Any]] = []
     resource_exam_ids: set = set()
 
-    for idx, item in enumerate(schedule or []):
-        if not isinstance(item, dict):
-            continue
+    for idx, item in enumerate(clean_schedule):
         eid = _exam_uid(item, idx)
         slot = f"{item.get('date', '')}|{item.get('session', '')}"
         hall_id = item.get("hallId")
@@ -728,7 +801,8 @@ def validate_complete_exam_timetable(
         })
 
     all_violations = (
-        batch_session["violations"]
+        sunday_res["violations"]
+        + batch_session["violations"]
         + one_per_day["violations"]
         + min_gap["violations"]
         + independence["violations"]
@@ -737,7 +811,8 @@ def validate_complete_exam_timetable(
     )
     warning_messages = [v["message"] for v in all_violations if v.get("message")]
     all_violating_exam_ids = sorted(
-        set(batch_session["violatingExamIds"])
+        set(sunday_res["violatingExamIds"])
+        | set(batch_session["violatingExamIds"])
         | set(one_per_day["violatingExamIds"])
         | set(min_gap["violatingExamIds"])
         | set(independence["violatingExamIds"])
@@ -750,12 +825,14 @@ def validate_complete_exam_timetable(
     independence_exam_count = len(independence["violatingExamIds"])
     student_clash_exam_count = len(student_res["violatingExamIds"])
     session_consistency_exam_count = len(batch_session["violatingExamIds"])
+    sunday_violation_count = sunday_res["count"]
 
     total_hard_violations = (
         student_clash_exam_count
         + invigilator_conflicts
         + capacity_violations
         + hall_double_bookings
+        + sunday_violation_count
         + one_per_day["count"]
         + min_gap["count"]
         + independence["count"]
@@ -767,6 +844,7 @@ def validate_complete_exam_timetable(
         "isValid": is_valid,
         "canFinalize": is_valid,
         "policy": pol,
+        "sundayScheduling": sunday_res,
         "batchSessionConsistency": batch_session,
         "oneExamPerDay": one_per_day,
         "minimumExamGap": min_gap,
@@ -777,6 +855,7 @@ def validate_complete_exam_timetable(
         "violatingExamIds": all_violating_exam_ids,
         "departmentTimelines": min_gap["departmentTimelines"],
         "counts": {
+            "sundayViolations": sunday_violation_count,
             "departmentSameDayViolations": one_per_day["count"],
             "departmentGapViolations": min_gap["count"],
             "departmentIndependenceViolations": independence["count"],

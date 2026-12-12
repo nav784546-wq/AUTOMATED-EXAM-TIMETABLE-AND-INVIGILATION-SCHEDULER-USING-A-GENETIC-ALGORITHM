@@ -8,6 +8,7 @@ import {
   buildEnrollmentMap,
   compareExamStudentOverlap,
   evaluateScheduleConflicts,
+  isSundayDate,
   normalizeSchedulingPolicy,
   resolveCohortIdentity,
   validateDepartmentIndependence,
@@ -37,8 +38,11 @@ function buildNextCalendarDates(existingDates = [], count = 6) {
   if (validIso.length === 0) return [];
   const last = new Date(`${validIso[validIso.length - 1]}T00:00:00Z`);
   const out = [];
-  for (let i = 1; i <= count; i++) {
-    const next = new Date(last.getTime() + i * 86400000);
+  let offset = 1;
+  while (out.length < count) {
+    const next = new Date(last.getTime() + offset * 86400000);
+    offset += 1;
+    if (next.getUTCDay() === 0) continue;
     out.push(next.toISOString().slice(0, 10));
   }
   return out;
@@ -62,15 +66,24 @@ export function suggestQuickFixesForExam({
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
   const enrollmentMap = buildEnrollmentMap(students);
 
-  const configuredDateSet = new Set([
+  const configuredDateSet = new Set(
+    [
+      ...availableDates.filter(Boolean),
+      ...schedule.map((item) => item?.date).filter(Boolean),
+    ].filter((d) => !isSundayDate(d))
+  );
+  const seedDates = [
+    ...Array.from(configuredDateSet),
     ...availableDates.filter(Boolean),
     ...schedule.map((item) => item?.date).filter(Boolean),
-  ]);
+  ];
   const overflowCount = Math.max(6, pol.minGapDaysBetweenExams + 4);
-  const overflowDates = buildNextCalendarDates(Array.from(configuredDateSet), overflowCount);
+  const overflowDates = buildNextCalendarDates(seedDates, overflowCount);
   const candidateDates = Array.from(
     new Set([...configuredDateSet, ...overflowDates])
-  ).sort((a, b) => a.localeCompare(b));
+  )
+    .filter((d) => !isSundayDate(d))
+    .sort((a, b) => a.localeCompare(b));
 
   const otherExams = schedule.filter((item) => item.examId !== targetExam.examId);
   const targetCohort = resolveCohortIdentity(targetExam, departments, subjectMap);
@@ -477,6 +490,7 @@ export function buildBatchAutoResolvePlan({
         item.hasHallDoubleBooking ||
         item.hasInvigilatorConflict ||
         item.hasCapacityIssue ||
+        item.hasSundayViolation ||
         item.hasDepartmentDateViolation ||
         item.hasDepartmentGapViolation ||
         item.hasDepartmentIndependenceViolation ||

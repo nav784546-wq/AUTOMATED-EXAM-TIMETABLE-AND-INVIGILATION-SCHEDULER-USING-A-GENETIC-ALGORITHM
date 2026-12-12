@@ -5,6 +5,7 @@ import {
   getSubjectsForDepartmentAndBatch,
   resolveStudentEnrolledSubjectIds,
 } from '../utils/batchSubjectSync.js';
+import { PageHeader } from './ui/PageHeader.jsx';
 
 export const EntityManagerView = ({
   departments,
@@ -34,6 +35,7 @@ export const EntityManagerView = ({
   onDeleteStudent,
   activeDepartmentFilter,
   activeBatchFilter,
+  onNavigate,
 }) => {
   const [activeTab, setActiveTab] = useState('students');
 
@@ -274,6 +276,16 @@ export const EntityManagerView = ({
 
   return (
     <div className="space-y-6">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid', tabId: 'overview' },
+          { label: 'Administration' },
+          { label: 'Bulk Data Manager' },
+        ]}
+        onNavigate={onNavigate}
+        title="Bulk Data Manager"
+        description="Manage students, halls, faculty, and subjects across academic batches in unified bulk views."
+      />
       <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
         {[
           { id: 'students', label: `Students & Batches (${students.length})` },

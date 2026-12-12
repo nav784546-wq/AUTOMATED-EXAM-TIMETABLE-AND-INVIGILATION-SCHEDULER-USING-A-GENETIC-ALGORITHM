@@ -7,7 +7,10 @@ import {
   buildEnrollmentMap,
   getSharedStudentCount,
   compareExamStudentOverlap,
+  isSundayDate,
+  getWeekdayName,
 } from './conflictEvaluator.js';
+import { enumerateDatesInRange } from './scheduleHelpers.js';
 
 export const SESSION_ORDER = ['FN (09:30 - 12:30)', 'AN (14:00 - 17:00)'];
 
@@ -92,13 +95,14 @@ export function buildConflictHeatmapMatrix({
   schedule = [],
   subjects = [],
   students = [],
+  availableDates = [],
   departmentFilter = 'ALL',
   groupBy = 'cohort',
 } = {}) {
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
   const enrollmentMap = buildEnrollmentMap(students);
 
-  // 1. Collect chronological time slots across all scheduled dates (both FN and AN for every scheduled date)
+  // 1. Collect chronological time slots across all scheduled dates (including Sunday holidays in range)
   const dateSet = new Set();
   const extraSessionsByDate = new Map();
 
@@ -110,10 +114,19 @@ export function buildConflictHeatmapMatrix({
       extraSessionsByDate.get(item.date).add(item.session);
     }
   }
+  const calendarDates = enumerateDatesInRange(schedule, { availableDates });
+  for (const calDay of calendarDates) {
+    if (calDay?.iso && (calDay.isSunday || dateSet.size > 0)) {
+      if (calDay.isSunday || dateSet.has(calDay.iso)) {
+        dateSet.add(calDay.iso);
+      }
+    }
+  }
 
   const sortedDates = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
   const slots = [];
   for (const date of sortedDates) {
+    const isSunday = isSundayDate(date);
     const sessions = [
       ...SESSION_ORDER,
       ...Array.from(extraSessionsByDate.get(date) || []),
@@ -125,6 +138,8 @@ export function buildConflictHeatmapMatrix({
       slots.push({
         slotKey: `${date}|${session}`,
         date,
+        isSunday,
+        dayName: getWeekdayName(date),
         session,
         shortSession: getShortSessionLabel(session),
       });
@@ -247,11 +262,15 @@ export function buildConflictHeatmapMatrix({
 
       const uniqueReasons = Array.from(new Set(conflictReasons));
       const uniqueWarnings = Array.from(new Set(warningReasons));
-      const hasFlaggedClash = exams.some((e) => Boolean(e.hasStudentClash));
-      const isConflict = pairHardClash || sharedStudentOverlapCount > 0 || (count > 0 && hasFlaggedClash);
+      const hasFlaggedClash = exams.some((e) => Boolean(e.hasStudentClash || e.hasSundayViolation));
+      if (slot.isSunday && count > 0) {
+        uniqueReasons.push('Examinations cannot be scheduled on Sunday (HOLIDAY – SUNDAY)');
+      }
+      const isConflict = pairHardClash || sharedStudentOverlapCount > 0 || (count > 0 && hasFlaggedClash) || (slot.isSunday && count > 0);
       const isWarningOnly = !isConflict && uniqueWarnings.length > 0;
+      const isHoliday = Boolean(slot.isSunday && count === 0);
 
-      let severity = 'empty';
+      let severity = isHoliday ? 'holiday' : 'empty';
       if (count > 0 && !isConflict && !isWarningOnly) {
         severity = 'clear';
       } else if (isWarningOnly) {
@@ -275,6 +294,9 @@ export function buildConflictHeatmapMatrix({
         cohortSublabel: cohort.sublabel,
         slotKey: slot.slotKey,
         date: slot.date,
+        isSunday: slot.isSunday,
+        dayName: slot.dayName,
+        isHoliday,
         session: slot.session,
         shortSession: slot.shortSession,
         exams,

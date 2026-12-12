@@ -2,6 +2,8 @@ import {
   DEFAULT_SCHEDULING_POLICY,
   buildEnrollmentMap,
   compareExamStudentOverlap,
+  getNextEligibleNonSundayDate,
+  isSundayDate,
   normalizeSchedulingPolicy,
   parseExamDate,
   resolveCohortIdentity,
@@ -90,10 +92,41 @@ function toDayNumber(dateStr, cache) {
   return val;
 }
 
+function countMaxSpacedDates(sortedIsoDates, stepDays) {
+  let count = 0;
+  let lastDay = null;
+  const safeStep = Math.max(1, Number(stepDays) || 1);
+  for (const iso of sortedIsoDates || []) {
+    const parsed = parseExamDate(iso);
+    if (!parsed) continue;
+    const dayNum = Math.round(parsed.ms / 86400000);
+    if (lastDay === null || dayNum - lastDay >= safeStep) {
+      count += 1;
+      lastDay = dayNum;
+    }
+  }
+  return count;
+}
+
 function extendDatesIfNeeded(baseDates, effectiveExams, subjectsMap, departments, minGapDays, isSingleDay) {
-  const cleanDates = Array.from(new Set((baseDates || []).filter(Boolean))).sort();
-  if (isSingleDay || cleanDates.length === 0) {
-    return cleanDates.length > 0 ? cleanDates : ['2026-11-16'];
+  const rawList = Array.from(new Set((baseDates || []).filter(Boolean))).sort();
+  if (isSingleDay) {
+    const seedDate = rawList[0] || '2026-11-16';
+    return [getNextEligibleNonSundayDate(seedDate)];
+  }
+
+  const nonSundayIso = [];
+  for (const d of rawList) {
+    const parsed = parseExamDate(d);
+    if (parsed && !isSundayDate(parsed.iso)) {
+      nonSundayIso.push(parsed.iso);
+    }
+  }
+  nonSundayIso.sort();
+
+  if (nonSundayIso.length === 0) {
+    const seed = rawList[0] ? getNextEligibleNonSundayDate(rawList[0]) : '2026-11-16';
+    nonSundayIso.push(seed);
   }
 
   const deptExamCounts = new Map();
@@ -106,26 +139,31 @@ function extendDatesIfNeeded(baseDates, effectiveExams, subjectsMap, departments
   }
 
   const maxDeptExams = Math.max(1, ...Array.from(deptExamCounts.values()));
+  const stepDays = minGapDays > 0 ? minGapDays + 1 : 1;
   const minRequiredSpanDays =
-    maxDeptExams <= 1 ? 1 : (maxDeptExams - 1) * (minGapDays + 1) + 1;
+    maxDeptExams <= 1 ? 1 : (maxDeptExams - 1) * stepDays + 1;
 
-  const validIso = [];
-  for (const d of cleanDates) {
-    const parsed = parseExamDate(d);
-    if (parsed) validIso.push(parsed.iso);
-  }
-  validIso.sort();
-  if (validIso.length === 0) return cleanDates;
+  const existingSet = new Set(nonSundayIso);
+  const out = [...nonSundayIso];
+  const firstMs = parseExamDate(nonSundayIso[0]).ms;
+  let lastMs = parseExamDate(nonSundayIso[nonSundayIso.length - 1]).ms;
 
-  const existingSet = new Set(validIso);
-  const out = [...validIso];
-  const firstMs = parseExamDate(validIso[0]).ms;
-  let lastMs = parseExamDate(validIso[validIso.length - 1]).ms;
-
-  while (true) {
+  let guard = 0;
+  while (guard < 365) {
+    guard += 1;
     const spanDays = Math.round((lastMs - firstMs) / 86400000) + 1;
-    if (spanDays >= minRequiredSpanDays && out.length >= maxDeptExams) break;
+    if (
+      spanDays >= minRequiredSpanDays &&
+      out.length >= maxDeptExams &&
+      countMaxSpacedDates(out, stepDays) >= maxDeptExams
+    ) {
+      break;
+    }
     lastMs += 86400000;
+    if (new Date(lastMs).getUTCDay() === 0) {
+      // Skip Sunday when extending candidate exam dates
+      continue;
+    }
     const nextIso = new Date(lastMs).toISOString().slice(0, 10);
     if (!existingSet.has(nextIso)) {
       existingSet.add(nextIso);
@@ -147,22 +185,34 @@ function pickSpacedDatesForDept(count, effectiveDates, minGapDays, onePerDay, al
 
   const stepDays = minGapDays > 0 ? minGapDays + 1 : 1;
   const parsedDates = sortedDates.map((d) => ({ iso: d, parsed: parseExamDate(d) }));
+  const collectGreedyFrom = (startIndex) => {
+    const out = [];
+    let lastDay = null;
+    for (let idx = startIndex; idx < parsedDates.length && out.length < count; idx++) {
+      const { iso, parsed } = parsedDates[idx];
+      if (lastDay === null || !parsed) {
+        out.push(iso);
+        lastDay = parsed ? Math.round(parsed.ms / 86400000) : null;
+      } else {
+        const dayNum = Math.round(parsed.ms / 86400000);
+        if (dayNum - lastDay >= stepDays) {
+          out.push(iso);
+          lastDay = dayNum;
+        }
+      }
+    }
+    return out;
+  };
+
   const startMax = Math.max(0, Math.min(2, parsedDates.length - 1));
   const startIdx = Math.floor(Math.random() * (startMax + 1));
+  let picked = collectGreedyFrom(startIdx);
 
-  const picked = [];
-  let lastDay = null;
-  for (let idx = startIdx; idx < parsedDates.length && picked.length < count; idx++) {
-    const { iso, parsed } = parsedDates[idx];
-    if (lastDay === null || !parsed) {
-      picked.push(iso);
-      lastDay = parsed ? Math.round(parsed.ms / 86400000) : null;
-    } else {
-      const dayNum = Math.round(parsed.ms / 86400000);
-      if (dayNum - lastDay >= stepDays) {
-        picked.push(iso);
-        lastDay = dayNum;
-      }
+  // If random start offset missed feasible spacing, restart deterministically from index 0
+  if (picked.length < count && startIdx > 0) {
+    const fullGreedy = collectGreedyFrom(0);
+    if (fullGreedy.length > picked.length) {
+      picked = fullGreedy;
     }
   }
 
@@ -210,6 +260,7 @@ export function evaluateChromosome(
   let capacityViolations = 0;
   let hallDoubleBookings = 0;
   let sameDayCohortOverlaps = 0;
+  let sundayViolations = 0;
   let departmentSameDayViolations = 0;
   let departmentGapViolations = 0;
   let departmentIndependenceViolations = 0;
@@ -220,6 +271,7 @@ export function evaluateChromosome(
     hasInvigilatorConflict: false,
     hasCapacityIssue: false,
     hasHallDoubleBooking: false,
+    hasSundayViolation: false,
     hasDepartmentDateViolation: false,
     hasDepartmentGapViolation: false,
     hasDepartmentIndependenceViolation: false,
@@ -242,6 +294,11 @@ export function evaluateChromosome(
     const subject = exam ? subjectsMap.get(exam.subjectId) : undefined;
     const hall = hallsMap.get(gene.hallId);
     const fac = facultyMap.get(gene.invigilatorId);
+
+    if (isSundayDate(gene.date)) {
+      sundayViolations++;
+      geneFlags[i].hasSundayViolation = true;
+    }
 
     if (subject && hall) {
       totalEnrolled += subject.enrolledCount;
@@ -408,6 +465,7 @@ export function evaluateChromosome(
     invigilatorConflicts +
     capacityViolations +
     hallDoubleBookings +
+    sundayViolations +
     departmentSameDayViolations +
     departmentGapViolations +
     departmentIndependenceViolations +
@@ -436,6 +494,7 @@ export function evaluateChromosome(
     capacityViolations,
     hallDoubleBookings,
     sameDayCohortOverlaps,
+    sundayViolations,
     departmentSameDayViolations,
     departmentGapViolations,
     departmentIndependenceViolations,
@@ -449,7 +508,7 @@ export function evaluateChromosome(
   };
 }
 
-function enforceCohortSessionConsistency(
+export function enforceCohortSessionConsistency(
   chromosome,
   cohortIndexGroups,
   effectiveSessions = SESSIONS
@@ -466,13 +525,13 @@ function enforceCohortSessionConsistency(
     let needsRepair = false;
     for (const idx of indices) {
       const tok = shortSessionToken(chromosome[idx]?.session);
-      if (tok && !allowedTokens.has(tok)) needsRepair = true;
+      if (!tok || tok === 'SLOT' || !allowedTokens.has(tok)) needsRepair = true;
       sessionCounts.set(tok, (sessionCounts.get(tok) || 0) + 1);
     }
     if (sessionCounts.size <= 1 && !needsRepair) continue;
 
     // Evaluate each session option in effectiveSessions by counting slot collisions with other cohorts
-    let bestSession = effectiveSessions[0];
+    let bestSessions = [effectiveSessions[0]];
     let bestCollisionScore = Infinity;
     let bestCount = -1;
 
@@ -498,16 +557,87 @@ function enforceCohortSessionConsistency(
       ) {
         bestCollisionScore = collisions;
         bestCount = existingCount;
-        bestSession = candSess;
+        bestSessions = [candSess];
+      } else if (collisions === bestCollisionScore && existingCount === bestCount) {
+        bestSessions.push(candSess);
       }
     }
 
+    const chosenSession = randomChoice(bestSessions);
     for (const idx of indices) {
-      chromosome[idx].session = bestSession;
+      chromosome[idx].session = chosenSession;
     }
   }
 
   return chromosome;
+}
+
+export function repairScheduleSessionConsistency(
+  schedule = [],
+  { departments = [], subjects = [], halls = [], faculty = [], effectiveSessions = SESSIONS } = {}
+) {
+  if (!Array.isArray(schedule) || schedule.length === 0) return [];
+  const subjectMap = new Map((subjects || []).filter((s) => s?.id).map((s) => [s.id, s]));
+  const cohortIndexGroups = new Map();
+  const working = schedule.map((item) => ({ ...item }));
+
+  working.forEach((item, idx) => {
+    const cohort = resolveCohortIdentity(item, departments, subjectMap);
+    if (!cohortIndexGroups.has(cohort.cohortKey)) {
+      cohortIndexGroups.set(cohort.cohortKey, []);
+    }
+    cohortIndexGroups.get(cohort.cohortKey).push(idx);
+  });
+
+  enforceCohortSessionConsistency(working, cohortIndexGroups, effectiveSessions);
+
+  const hallPool = (halls || []).filter((h) => h.available !== false);
+  const facultyPool = (faculty || []).filter((f) => f.available !== false);
+  const hallLookup = hallPool.length > 0 ? hallPool : halls || [];
+  const facLookup = facultyPool.length > 0 ? facultyPool : faculty || [];
+
+  for (let idx = 0; idx < working.length; idx++) {
+    const g = working[idx];
+    const gTok = shortSessionToken(g.session);
+    const usedHalls = new Set();
+    const usedFac = new Set();
+    let hallBusy = false;
+    let facBusy = false;
+    for (let o = 0; o < working.length; o++) {
+      if (o === idx) continue;
+      const og = working[o];
+      if (og.date === g.date && shortSessionToken(og.session) === gTok) {
+        if (og.hallId) usedHalls.add(og.hallId);
+        const ogFac = og.invigilatorId || og.facultyId;
+        if (ogFac) usedFac.add(ogFac);
+        if (g.hallId && og.hallId === g.hallId) hallBusy = true;
+        const gFac = g.invigilatorId || g.facultyId;
+        if (gFac && ogFac === gFac) facBusy = true;
+      }
+    }
+    if (hallBusy && hallLookup.length > 0) {
+      const needed = Number(g.enrolledCount || subjectMap.get(g.subjectId)?.enrolledCount || 0);
+      const freeHall =
+        hallLookup.find((h) => !usedHalls.has(h.id) && Number(h.capacity || 0) >= needed) ||
+        hallLookup.find((h) => !usedHalls.has(h.id));
+      if (freeHall) {
+        g.hallId = freeHall.id;
+        g.hallNumber = freeHall.hallNumber;
+        g.hallCapacity = freeHall.capacity;
+      }
+    }
+    if (facBusy && facLookup.length > 0) {
+      const freeFac = facLookup.find((f) => !usedFac.has(f.id));
+      if (freeFac) {
+        g.invigilatorId = freeFac.id;
+        g.facultyId = freeFac.id;
+        g.invigilatorName = freeFac.name;
+        g.invigilatorDept = freeFac.department;
+      }
+    }
+  }
+
+  return working;
 }
 
 export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, config = {}, options = {}) {
@@ -555,7 +685,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
   if (config.scope === 'SINGLE_DAY' && Array.isArray(config.selectedSubjectIds) && config.selectedSubjectIds.length > 0) {
     const selectedIdSet = new Set(config.selectedSubjectIds);
     targetSubjects = subjects.filter((s) => selectedIdSet.has(s.id));
-    const singleDate = config.singleDayDate || dates[0];
+    const singleDate = getNextEligibleNonSundayDate(config.singleDayDate || dates[0]);
     effectiveDates = [singleDate];
     if (config.singleDaySession && config.singleDaySession !== 'BOTH') {
       effectiveSessions = [config.singleDaySession];
@@ -689,9 +819,11 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
           : hallPool;
         const chosenHall =
           fittingHalls.length > 0 ? randomChoice(fittingHalls) : randomChoice(hallPool);
+        const preferred =
+          exam.preferredDate && !isSundayDate(exam.preferredDate) ? exam.preferredDate : null;
         genes[idx] = {
           examId: exam.id,
-          date: exam.preferredDate || pickedDates[pos],
+          date: preferred || pickedDates[pos],
           session: cohortSessionMap.get(cohortKeyByIndex[idx]) || randomChoice(effectiveSessions),
           hallId: chosenHall.id,
           invigilatorId: randomChoice(facultyPool).id,
@@ -741,10 +873,21 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       ),
     }));
 
-    evaluated.sort((a, b) => b.eval.fitness - a.eval.fitness);
+    evaluated.sort((a, b) => {
+      const aSessOk = a.eval.sessionConsistencyViolations === 0 ? 1 : 0;
+      const bSessOk = b.eval.sessionConsistencyViolations === 0 ? 1 : 0;
+      if (aSessOk !== bSessOk) return bSessOk - aSessOk;
+      return b.eval.fitness - a.eval.fitness;
+    });
 
     const bestInGen = evaluated[0];
-    if (bestInGen.eval.fitness > globalBestEval.fitness) {
+    const bestConsistentOk =
+      bestInGen.eval.sessionConsistencyViolations <= globalBestEval.sessionConsistencyViolations;
+    if (
+      bestConsistentOk &&
+      (bestInGen.eval.sessionConsistencyViolations < globalBestEval.sessionConsistencyViolations ||
+        bestInGen.eval.fitness > globalBestEval.fitness)
+    ) {
       globalBestChromosome = bestInGen.chrom;
       globalBestEval = bestInGen.eval;
       convergedAtGeneration = gen;
@@ -760,6 +903,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       studentClashes: bestInGen.eval.studentClashes,
       invigilatorConflicts: bestInGen.eval.invigilatorConflicts,
       capacityViolations: bestInGen.eval.capacityViolations,
+      sundayViolations: bestInGen.eval.sundayViolations,
       departmentSameDayViolations: bestInGen.eval.departmentSameDayViolations,
       departmentGapViolations: bestInGen.eval.departmentGapViolations,
       sessionConsistencyViolations: bestInGen.eval.sessionConsistencyViolations,
@@ -777,6 +921,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         invigilatorConflicts: bestInGen.eval.invigilatorConflicts,
         capacityViolations: bestInGen.eval.capacityViolations,
         hallDoubleBookings: bestInGen.eval.hallDoubleBookings,
+        sundayViolations: bestInGen.eval.sundayViolations,
         departmentSameDayViolations: bestInGen.eval.departmentSameDayViolations,
         departmentGapViolations: bestInGen.eval.departmentGapViolations,
         sessionConsistencyViolations: bestInGen.eval.sessionConsistencyViolations,
@@ -799,11 +944,18 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     }
 
     while (nextPop.length < populationSize) {
+      const isBetterCandidate = (contender, currentBest) => {
+        if (contender.eval.sessionConsistencyViolations !== currentBest.eval.sessionConsistencyViolations) {
+          return contender.eval.sessionConsistencyViolations < currentBest.eval.sessionConsistencyViolations;
+        }
+        return contender.eval.fitness > currentBest.eval.fitness;
+      };
+
       const tournamentSelect = () => {
         let best = randomChoice(evaluated);
         for (let t = 1; t < tournamentSize; t++) {
           const contender = randomChoice(evaluated);
-          if (contender.eval.fitness > best.eval.fitness) best = contender;
+          if (isBetterCandidate(contender, best)) best = contender;
         }
         return best.chrom;
       };
@@ -815,6 +967,18 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       if (Math.random() < crossoverRate && parentA.length > 1) {
         const split = Math.floor(Math.random() * parentA.length);
         child = [...parentA.slice(0, split), ...parentB.slice(split)].map((g) => ({ ...g }));
+
+        // Cohort-level session inheritance during crossover: preserve whole-cohort session from parentA or parentB
+        for (const indices of cohortIndexGroups.values()) {
+          if (indices.length === 0) continue;
+          const donor = Math.random() < 0.5 ? parentA : parentB;
+          const donorSession = donor[indices[0]]?.session;
+          if (donorSession) {
+            for (const idx of indices) {
+              child[idx].session = donorSession;
+            }
+          }
+        }
       } else {
         child = parentA.map((g) => ({ ...g }));
       }
@@ -860,9 +1024,61 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     population = nextPop;
   }
 
-  // Final post-GA validation & lowest-conflict repair for batch session consistency
+  // Final post-GA validation & lowest-conflict repair for Sunday exclusion and batch session consistency
   globalBestChromosome = globalBestChromosome.map((g) => ({ ...g }));
-  if (evaluateChromosome(
+
+  let postRepairNeeded = false;
+  for (let idx = 0; idx < globalBestChromosome.length; idx++) {
+    const g = globalBestChromosome[idx];
+    if (isSundayDate(g.date)) {
+      postRepairNeeded = true;
+      const ex = examsMap.get(g.examId);
+      const sub = ex ? subjectsMap.get(ex.subjectId) : undefined;
+      const deptKey = resolveCohortIdentity(sub || ex || {}, departments, subjectsMap).departmentKey;
+      const gTok = shortSessionToken(g.session);
+      const minStep = constraintConfig.minGapDaysBetweenExams > 0 ? constraintConfig.minGapDaysBetweenExams + 1 : 1;
+
+      const peerDeptDays = globalBestChromosome
+        .filter((og, oIdx) => {
+          if (oIdx === idx || isSundayDate(og.date)) return false;
+          const oEx = examsMap.get(og.examId);
+          const oSub = oEx ? subjectsMap.get(oEx.subjectId) : undefined;
+          return resolveCohortIdentity(oSub || oEx || {}, departments, subjectsMap).departmentKey === deptKey;
+        })
+        .map((og) => toDayNumber(og.date, dayCache))
+        .filter((n) => n !== null);
+
+      let chosenDate = effectiveDates.find((cand) => {
+        if (isSundayDate(cand)) return false;
+        const candDay = toDayNumber(cand, dayCache);
+        if (candDay === null) return false;
+        const gapOk = peerDeptDays.every((pd) => Math.abs(candDay - pd) >= minStep);
+        const slotFree = !globalBestChromosome.some(
+          (og, oIdx) =>
+            oIdx !== idx &&
+            og.date === cand &&
+            shortSessionToken(og.session) === gTok &&
+            (og.hallId === g.hallId || og.invigilatorId === g.invigilatorId)
+        );
+        return gapOk && slotFree;
+      });
+      if (!chosenDate) {
+        chosenDate =
+          effectiveDates.find((cand) => {
+            if (isSundayDate(cand)) return false;
+            const candDay = toDayNumber(cand, dayCache);
+            return candDay !== null && peerDeptDays.every((pd) => Math.abs(candDay - pd) >= minStep);
+          }) ||
+          effectiveDates.find((cand) => !isSundayDate(cand)) ||
+          getNextEligibleNonSundayDate(g.date);
+      }
+      g.date = chosenDate;
+    }
+  }
+
+  enforceCohortSessionConsistency(globalBestChromosome, cohortIndexGroups, effectiveSessions);
+
+  const preFinalCheck = evaluateChromosome(
     globalBestChromosome,
     examsMap,
     subjectsMap,
@@ -871,9 +1087,10 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
     enrollmentMap,
     constraintConfig,
     { isSingleDay, departments, dayCache }
-  ).sessionConsistencyViolations > 0) {
+  );
+  if (postRepairNeeded || preFinalCheck.sessionConsistencyViolations > 0) {
     enforceCohortSessionConsistency(globalBestChromosome, cohortIndexGroups, effectiveSessions);
-    // If unifying cohort session created any hall/faculty double booking, reassign free resource on that date+session
+    // If unifying cohort session or shifting off Sunday created any hall/faculty double booking, reassign free resource
     for (let idx = 0; idx < globalBestChromosome.length; idx++) {
       const g = globalBestChromosome[idx];
       const ex = examsMap.get(g.examId);
@@ -905,17 +1122,17 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
         if (freeFac) g.invigilatorId = freeFac.id;
       }
     }
-    globalBestEval = evaluateChromosome(
-      globalBestChromosome,
-      examsMap,
-      subjectsMap,
-      hallsMap,
-      facultyMap,
-      enrollmentMap,
-      constraintConfig,
-      { isSingleDay, departments, dayCache }
-    );
   }
+  globalBestEval = evaluateChromosome(
+    globalBestChromosome,
+    examsMap,
+    subjectsMap,
+    hallsMap,
+    facultyMap,
+    enrollmentMap,
+    constraintConfig,
+    { isSingleDay, departments, dayCache }
+  );
 
   const rawSchedule = globalBestChromosome
     .map((gene, idx) => {
@@ -981,6 +1198,7 @@ export function runGeneticAlgorithm(exams, subjects, halls, faculty, students, c
       invigilatorConflicts: conflicts.invigilatorConflicts,
       capacityViolations: conflicts.capacityViolations,
       hallDoubleBookings: conflicts.hallDoubleBookings,
+      sundayViolations: conflicts.sundayViolations,
       departmentSameDayViolations: conflicts.departmentSameDayViolations,
       departmentGapViolations: conflicts.departmentGapViolations,
       departmentIndependenceViolations: conflicts.departmentIndependenceViolations,

@@ -1,9 +1,27 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X, Search } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Check,
+  X,
+  Search,
+  FileSpreadsheet,
+  FileText,
+} from 'lucide-react';
+import { PageHeader } from './ui/PageHeader.jsx';
+import { SortableHeader } from './ui/SortableHeader.jsx';
+import { PaginationBar } from './PaginationBar.jsx';
+import {
+  exportTableToExcel,
+  exportTableToPDF,
+  sortTableRows,
+  toggleSortState,
+} from '../utils/tableExport.js';
 
 export const FacultyManagementView = ({
-  departments,
-  faculty,
+  departments = [],
+  faculty = [],
   onAddFaculty,
   onUpdateFaculty,
   onToggleFaculty,
@@ -26,6 +44,9 @@ export const FacultyManagementView = ({
   const [search, setSearch] = useState('');
   const [filterDept, setFilterDept] = useState('ALL');
   const [filterAvail, setFilterAvail] = useState('ALL');
+  const [sortState, setSortState] = useState({ key: 'employeeId', direction: 'asc' });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const [editingId, setEditingId] = useState(null);
   const [editValues, setEditValues] = useState({
@@ -39,18 +60,30 @@ export const FacultyManagementView = ({
 
   const filteredFaculty = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return faculty.filter((f) => {
+    const list = faculty.filter((f) => {
       if (filterDept !== 'ALL' && f.department !== filterDept) return false;
       if (filterAvail === 'AVAILABLE' && !f.available) return false;
       if (filterAvail === 'UNAVAILABLE' && f.available) return false;
       if (!q) return true;
       return (
-        f.name.toLowerCase().includes(q) ||
-        f.employeeId.toLowerCase().includes(q) ||
-        (f.email || '').toLowerCase().includes(q)
+        String(f.name || '').toLowerCase().includes(q) ||
+        String(f.employeeId || '').toLowerCase().includes(q) ||
+        String(f.email || '').toLowerCase().includes(q)
       );
     });
-  }, [faculty, search, filterDept, filterAvail]);
+    return sortTableRows(list, sortState, {
+      employeeId: (f) => f.employeeId || '',
+      name: (f) => f.name || '',
+      department: (f) => f.department || '',
+      maxDuties: (f) => Number(f.maxDuties || 0),
+      available: (f) => (f.available ? 'Available' : 'On Leave'),
+    });
+  }, [faculty, search, filterDept, filterAvail, sortState]);
+
+  const pagedFaculty = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredFaculty.slice(start, start + pageSize);
+  }, [filteredFaculty, page, pageSize]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -100,12 +133,84 @@ export const FacultyManagementView = ({
     }
   };
 
+  const handleExportExcel = () => {
+    exportTableToExcel({
+      fileName: 'ExamGrid_Faculty.xlsx',
+      sheetName: 'Faculty Directory',
+      columns: [
+        { header: 'Employee ID', key: 'employeeId', width: 16 },
+        { header: 'Faculty Name', key: 'name', width: 26 },
+        { header: 'Department', key: 'department', width: 24 },
+        { header: 'Email', key: 'email', width: 28 },
+        { header: 'Phone', key: 'phone', width: 18 },
+        { header: 'Max Duties', key: 'maxDuties', width: 12 },
+        { header: 'Status', key: 'statusLabel', width: 14 },
+      ],
+      rows: filteredFaculty.map((f) => ({
+        ...f,
+        statusLabel: f.available ? 'Available' : 'On Leave',
+      })),
+    });
+  };
+
+  const handleExportPDF = () => {
+    exportTableToPDF({
+      fileName: 'ExamGrid_Faculty.pdf',
+      title: 'Faculty & Invigilator Directory',
+      subtitle: `${filteredFaculty.length} faculty member(s)`,
+      columns: [
+        { header: 'ID', key: 'employeeId' },
+        { header: 'Name', key: 'name' },
+        { header: 'Department', key: 'department' },
+        { header: 'Email', key: 'email' },
+        { header: 'Max Duties', key: 'maxDuties' },
+        { header: 'Status', key: 'statusLabel' },
+      ],
+      rows: filteredFaculty.map((f) => ({
+        ...f,
+        statusLabel: f.available ? 'Available' : 'On Leave',
+      })),
+    });
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid' },
+          { label: 'Academic Setup' },
+          { label: 'Faculty Management' },
+        ]}
+        title="Faculty Management"
+        description="Manage faculty profiles, contact details, maximum invigilation duty quotas, and leave availability."
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredFaculty.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              disabled={filteredFaculty.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-red-700" />
+              Export PDF
+            </button>
+          </>
+        }
+      />
+
       {/* Add Faculty Form */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <h2 className="text-base font-semibold text-slate-900 mb-1">Add Faculty Member</h2>
-        <p className="text-xs text-slate-500 mb-4">
+        <h2 className="text-sm font-semibold text-slate-900 mb-1">Add Faculty Member</h2>
+        <p className="text-xs text-slate-500 mb-3.5">
           Register faculty details, contact information, and invigilation duty availability.
         </p>
 
@@ -233,7 +338,10 @@ export const FacultyManagementView = ({
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Search name, ID, email..."
                 aria-label="Search faculty"
                 className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -242,7 +350,10 @@ export const FacultyManagementView = ({
 
             <select
               value={filterDept}
-              onChange={(e) => setFilterDept(e.target.value)}
+              onChange={(e) => {
+                setFilterDept(e.target.value);
+                setPage(1);
+              }}
               aria-label="Filter faculty by department"
               className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
             >
@@ -256,7 +367,10 @@ export const FacultyManagementView = ({
 
             <select
               value={filterAvail}
-              onChange={(e) => setFilterAvail(e.target.value)}
+              onChange={(e) => {
+                setFilterAvail(e.target.value);
+                setPage(1);
+              }}
               aria-label="Filter faculty by availability"
               className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
             >
@@ -271,28 +385,59 @@ export const FacultyManagementView = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[540px]">
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">ID</th>
-                <th className="py-3 px-4">Faculty Name</th>
-                <th className="py-3 px-4">Department</th>
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
+                <SortableHeader
+                  label="ID"
+                  sortKey="employeeId"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Faculty Name"
+                  sortKey="name"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Department"
+                  sortKey="department"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4">Contact Info</th>
-                <th className="py-3 px-4 text-right">Max Duties</th>
-                <th className="py-3 px-4">Availability</th>
+                <SortableHeader
+                  label="Max Duties"
+                  sortKey="maxDuties"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Availability"
+                  sortKey="available"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {filteredFaculty.length === 0 ? (
+              {pagedFaculty.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
                     No faculty members match the current filter.
                   </td>
                 </tr>
               ) : (
-                filteredFaculty.map((fac) => {
+                pagedFaculty.map((fac) => {
                   const isEditing = editingId === fac.id;
                   return (
                     <tr key={fac.id} className="hover:bg-slate-50">
@@ -454,6 +599,15 @@ export const FacultyManagementView = ({
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          totalItems={filteredFaculty.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="faculty members"
+        />
       </div>
     </div>
   );

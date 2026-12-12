@@ -1,6 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X, Search, Layers } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Check,
+  X,
+  Search,
+  Layers,
+  FileSpreadsheet,
+  FileText,
+} from 'lucide-react';
 import { getSubjectsForDepartmentAndBatch } from '../utils/batchSubjectSync.js';
+import { PageHeader } from './ui/PageHeader.jsx';
+import { SortableHeader } from './ui/SortableHeader.jsx';
+import { PaginationBar } from './PaginationBar.jsx';
+import {
+  exportTableToExcel,
+  exportTableToPDF,
+  sortTableRows,
+  toggleSortState,
+} from '../utils/tableExport.js';
 
 export const SubjectManagementView = ({
   departments = [],
@@ -75,6 +94,7 @@ export const SubjectManagementView = ({
   const handleSelectDept = (nextDept) => {
     setSelectedDept(nextDept);
     setEditingId(null);
+    setPage(1);
     if (activeDepartmentFilter !== 'ALL' && onChangeCohortFilter) {
       onChangeCohortFilter({ department: nextDept });
     }
@@ -83,6 +103,7 @@ export const SubjectManagementView = ({
   const handleSelectBatch = (nextBatch) => {
     setSelectedBatch(nextBatch);
     setEditingId(null);
+    setPage(1);
     if (activeBatchFilter !== 'ALL' && onChangeCohortFilter) {
       onChangeCohortFilter({ batch: nextBatch });
     }
@@ -93,6 +114,9 @@ export const SubjectManagementView = ({
   const [semester, setSemester] = useState(3);
   const [enrolledCount, setEnrolledCount] = useState(50);
   const [search, setSearch] = useState('');
+  const [sortState, setSortState] = useState({ key: 'code', direction: 'asc' });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const [editingId, setEditingId] = useState(null);
   const [editValues, setEditValues] = useState({
@@ -111,13 +135,25 @@ export const SubjectManagementView = ({
 
   const filteredSubjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return cohortSubjects;
-    return cohortSubjects.filter(
-      (s) =>
-        String(s.code || '').toLowerCase().includes(q) ||
-        String(s.name || '').toLowerCase().includes(q)
-    );
-  }, [cohortSubjects, search]);
+    const list = !q
+      ? cohortSubjects
+      : cohortSubjects.filter(
+          (s) =>
+            String(s.code || '').toLowerCase().includes(q) ||
+            String(s.name || '').toLowerCase().includes(q)
+        );
+    return sortTableRows(list, sortState, {
+      code: (s) => s.code || '',
+      name: (s) => s.name || '',
+      semester: (s) => Number(s.semester || 0),
+      enrolledCount: (s) => Number(s.enrolledCount || 0),
+    });
+  }, [cohortSubjects, search, sortState]);
+
+  const pagedSubjects = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredSubjects.slice(start, start + pageSize);
+  }, [filteredSubjects, page, pageSize]);
 
   const handleAdd = async (e) => {
     e.preventDefault();
@@ -163,8 +199,73 @@ export const SubjectManagementView = ({
     }
   };
 
+  const handleExportExcel = () => {
+    exportTableToExcel({
+      fileName: `ExamGrid_Subjects_${selectedDept.replace(/[^a-zA-Z0-9]+/g, '_')}_${selectedBatch}.xlsx`,
+      sheetName: `Batch ${selectedBatch}`,
+      columns: [
+        { header: 'Code', key: 'code', width: 14 },
+        { header: 'Subject Name', key: 'name', width: 32 },
+        { header: 'Department', key: 'department', width: 24 },
+        { header: 'Batch', key: 'batch', width: 12 },
+        { header: 'Semester', key: 'semester', width: 12 },
+        { header: 'Enrolled', key: 'enrolledCount', width: 12 },
+      ],
+      rows: filteredSubjects,
+    });
+  };
+
+  const handleExportPDF = () => {
+    exportTableToPDF({
+      fileName: `ExamGrid_Subjects_${selectedBatch}.pdf`,
+      title: `Subject Directory — ${selectedDept} (Batch ${selectedBatch})`,
+      subtitle: `${filteredSubjects.length} subject(s) assigned`,
+      columns: [
+        { header: 'Code', key: 'code' },
+        { header: 'Subject Name', key: 'name' },
+        { header: 'Department', key: 'department' },
+        { header: 'Batch', key: 'batch' },
+        { header: 'Sem', key: 'semester' },
+        { header: 'Enrolled', key: 'enrolledCount' },
+      ],
+      rows: filteredSubjects,
+    });
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid' },
+          { label: 'Academic Setup' },
+          { label: 'Subject Management' },
+        ]}
+        title="Subject Management"
+        description="Manage batch-isolated subject allocations per academic department and cohort year."
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredSubjects.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              disabled={filteredSubjects.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-red-700" />
+              Export PDF
+            </button>
+          </>
+        }
+      />
+
       {/* Step 1 & Step 2: Department & Academic Batch Cohort Selector */}
       <div
         data-testid="subject-cohort-selector"
@@ -172,7 +273,7 @@ export const SubjectManagementView = ({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-700" />
               Department &amp; Academic Batch Subject Allocation
             </h2>
@@ -182,9 +283,9 @@ export const SubjectManagementView = ({
           </div>
           <span
             data-testid="active-cohort-badge"
-            className="inline-flex items-center px-3 py-1 rounded-lg bg-blue-50 border border-blue-200 text-xs font-semibold text-blue-900"
+            className="text-xs font-mono font-semibold text-blue-800"
           >
-            {selectedDept} · Batch {selectedBatch} ({cohortSubjects.length} subjects)
+            {selectedDept} · Batch {selectedBatch} · {cohortSubjects.length} subjects
           </span>
         </div>
 
@@ -263,7 +364,7 @@ export const SubjectManagementView = ({
         <h3 className="text-sm font-semibold text-slate-900 mb-1">
           Add Subject to {selectedDept} — Batch {selectedBatch}
         </h3>
-        <p className="text-xs text-slate-500 mb-4">
+        <p className="text-xs text-slate-500 mb-3.5">
           Subjects registered here are bound strictly to {selectedDept} (Batch {selectedBatch}) and auto-assigned to matching students.
         </p>
 
@@ -348,7 +449,10 @@ export const SubjectManagementView = ({
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder={`Search ${selectedDept} (${selectedBatch}) subjects...`}
                 aria-label="Search batch subjects"
                 className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -361,28 +465,54 @@ export const SubjectManagementView = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[540px]">
           <table className="w-full text-left border-collapse" data-testid="subject-cohort-table">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Code</th>
-                <th className="py-3 px-4">Subject Name</th>
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
+                <SortableHeader
+                  label="Code"
+                  sortKey="code"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Subject Name"
+                  sortKey="name"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">Batch</th>
-                <th className="py-3 px-4 text-right">Semester</th>
-                <th className="py-3 px-4 text-right">Enrolled</th>
+                <SortableHeader
+                  label="Semester"
+                  sortKey="semester"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Enrolled"
+                  sortKey="enrolledCount"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {filteredSubjects.length === 0 ? (
+              {pagedSubjects.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-8 text-center text-sm text-slate-500">
                     No subjects assigned to {selectedDept} — Batch {selectedBatch}. Add subjects using the form above.
                   </td>
                 </tr>
               ) : (
-                filteredSubjects.map((sub) => {
+                pagedSubjects.map((sub) => {
                   const isEditing = editingId === sub.id;
                   return (
                     <tr key={sub.id} data-testid={`subject-row-${sub.id}`} className="hover:bg-slate-50">
@@ -537,6 +667,15 @@ export const SubjectManagementView = ({
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          totalItems={filteredSubjects.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="subjects"
+        />
       </div>
     </div>
   );

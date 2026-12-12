@@ -277,10 +277,11 @@ export const ConflictHeatmapWidget = ({
         schedule,
         subjects,
         students,
+        availableDates,
         departmentFilter,
         groupBy,
       }),
-    [schedule, subjects, students, departmentFilter, groupBy]
+    [schedule, subjects, students, availableDates, departmentFilter, groupBy]
   );
 
   // Handle external "Locate in Heatmap" requests from the Assignments table
@@ -321,7 +322,7 @@ export const ConflictHeatmapWidget = ({
   const selectedCell = useMemo(() => {
     const allCells = matrix.rows.flatMap((row) => row.cells);
     if (selectedCellKey) {
-      const found = allCells.find((c) => c.cellKey === selectedCellKey && c.count > 0);
+      const found = allCells.find((c) => c.cellKey === selectedCellKey && (c.count > 0 || c.isHoliday));
       if (found) return found;
     }
     const firstConflict = allCells.find((c) => c.isConflict);
@@ -576,6 +577,15 @@ export const ConflictHeatmapWidget = ({
         <div className="flex items-center gap-2">
           <span
             aria-hidden="true"
+            className="w-6 h-5 rounded border border-red-200 bg-red-50 inline-flex items-center justify-center font-mono text-[9px] font-bold text-red-700"
+          >
+            HOL
+          </span>
+          <span className="font-medium text-red-700">HOLIDAY – SUNDAY</span>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            aria-hidden="true"
             className="w-6 h-5 rounded border-2 border-red-800 bg-red-600 inline-flex items-center justify-center font-mono text-[10px] font-bold text-white"
           >
             3+
@@ -639,21 +649,33 @@ export const ConflictHeatmapWidget = ({
                     <th
                       key={slot.slotKey}
                       scope="col"
-                      title={`${slot.date} · ${slot.session}`}
-                      className={`py-2 px-1 text-center border-r last:border-r-0 border-slate-200 min-w-[74px] ${getSessionHeaderClasses(
-                        slot.session
-                      )}`}
+                      title={
+                        slot.isSunday
+                          ? `${slot.date} · Sunday (HOLIDAY – SUNDAY)`
+                          : `${slot.date} · ${slot.session}`
+                      }
+                      className={`py-2 px-1 text-center border-r last:border-r-0 border-slate-200 min-w-[74px] ${
+                        slot.isSunday
+                          ? 'bg-red-50 text-red-700 border-red-200'
+                          : getSessionHeaderClasses(slot.session)
+                      }`}
                     >
-                      <div className="font-mono text-[11px] font-semibold text-slate-800 tabular-nums whitespace-nowrap">
+                      <div
+                        className={`font-mono text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+                          slot.isSunday ? 'text-red-700' : 'text-slate-800'
+                        }`}
+                      >
                         {formatCompactDate(slot.date)}
                       </div>
                       <div className="mt-0.5 flex justify-center">
                         <span
-                          className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold uppercase tracking-wide leading-none ${getSessionBadgeClasses(
-                            slot.shortSession
-                          )}`}
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold uppercase tracking-wide leading-none ${
+                            slot.isSunday
+                              ? 'bg-red-100 border-red-300 text-red-700'
+                              : getSessionBadgeClasses(slot.shortSession)
+                          }`}
                         >
-                          {slot.shortSession}
+                          {slot.isSunday ? 'SUN' : slot.shortSession}
                         </span>
                       </div>
                     </th>
@@ -695,7 +717,10 @@ export const ConflictHeatmapWidget = ({
 
                       let cellStyle =
                         'bg-slate-50/70 border border-slate-200/80 text-slate-400 hover:bg-slate-100';
-                      if (cell.severity === 'clear') {
+                      if (cell.severity === 'holiday') {
+                        cellStyle =
+                          'bg-red-50 border border-red-200 text-red-700 font-semibold hover:bg-red-100/70';
+                      } else if (cell.severity === 'clear') {
                         cellStyle =
                           'bg-emerald-50 border border-emerald-200 text-emerald-900 hover:bg-emerald-100';
                       } else if (cell.severity === 'warning') {
@@ -710,7 +735,9 @@ export const ConflictHeatmapWidget = ({
                       }
 
                       const ariaLabel =
-                        cell.count === 0
+                        cell.isHoliday
+                          ? `${row.label} ${row.sublabel} on ${cell.date} Sunday: HOLIDAY – SUNDAY`
+                          : cell.count === 0
                           ? `${row.label} ${row.sublabel} on ${cell.date} ${cell.shortSession}: no scheduled exams`
                           : cell.isConflict
                             ? `${row.label} ${row.sublabel} on ${cell.date} ${cell.shortSession}: ${cell.count} overlapping exams (Conflict)`
@@ -721,9 +748,11 @@ export const ConflictHeatmapWidget = ({
                       return (
                         <td
                           key={cell.cellKey}
-                          className={`p-1 border-r last:border-r-0 border-slate-100 align-middle ${getSessionColumnTintClasses(
-                            cell.session
-                          )}`}
+                          className={`p-1 border-r last:border-r-0 border-slate-100 align-middle ${
+                            cell.isSunday
+                              ? 'bg-red-50/60'
+                              : getSessionColumnTintClasses(cell.session)
+                          }`}
                         >
                           <button
                             ref={(el) => {
@@ -742,7 +771,16 @@ export const ConflictHeatmapWidget = ({
                               isSelected ? 'ring-2 ring-blue-700 ring-offset-1' : ''
                             }`}
                           >
-                            {cell.count === 0 ? (
+                            {cell.isHoliday ? (
+                              <>
+                                <span className="font-mono text-[10px] font-bold leading-none text-red-700">
+                                  HOLIDAY
+                                </span>
+                                <span className="font-mono text-[9px] text-red-600 mt-0.5 leading-none">
+                                  —
+                                </span>
+                              </>
+                            ) : cell.count === 0 ? (
                               <span className="font-mono text-xs">—</span>
                             ) : cell.isConflict ? (
                               <>
@@ -793,7 +831,12 @@ export const ConflictHeatmapWidget = ({
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2.5">
-                  {selectedCell.isConflict ? (
+                  {selectedCell.isHoliday ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
+                      <CalendarClock className="w-4 h-4 shrink-0" />
+                      HOLIDAY – SUNDAY (Examinations Excluded)
+                    </span>
+                  ) : selectedCell.isConflict ? (
                     <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
                       Cohort Time Overlap Detected

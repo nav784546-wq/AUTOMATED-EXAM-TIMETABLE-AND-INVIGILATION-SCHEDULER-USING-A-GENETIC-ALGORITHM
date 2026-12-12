@@ -22,6 +22,7 @@ import {
   normalizeGAParameters,
   validateGAParameters,
 } from '../utils/gaConfig.js';
+import { isSundayDate } from '../utils/conflictEvaluator.js';
 
 export function GAConfigurationPanel({
   config,
@@ -512,26 +513,39 @@ export function GAConfigurationPanel({
         </div>
 
         <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto py-0.5">
-          {availableDates.map((d) => (
-            <span
-              key={d}
-              className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono tabular-nums bg-slate-50 border border-slate-200 rounded text-slate-700"
-            >
-              {d}
-              {availableDates.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => handleRemoveDate(d)}
-                  disabled={isGARunning}
-                  aria-label={`Remove date ${d}`}
-                  className="text-slate-400 hover:text-red-700 cursor-pointer"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </span>
-          ))}
+          {availableDates.map((d) => {
+            const sunday = isSundayDate(d);
+            return (
+              <span
+                key={d}
+                title={sunday ? 'HOLIDAY – SUNDAY (Excluded from exam scheduling)' : d}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-mono tabular-nums border rounded ${
+                  sunday
+                    ? 'bg-red-50 border-red-200 text-red-700 font-semibold'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                {d}
+                {sunday && <span className="font-sans text-[10px] font-bold">(Sun · HOLIDAY)</span>}
+                {availableDates.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveDate(d)}
+                    disabled={isGARunning}
+                    aria-label={`Remove date ${d}`}
+                    className={sunday ? 'text-red-500 hover:text-red-800 cursor-pointer' : 'text-slate-400 hover:text-red-700 cursor-pointer'}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            );
+          })}
         </div>
+        <p className="text-[11px] text-slate-500">
+          Sundays in the schedule window are automatically excluded from exam allocation and displayed as{' '}
+          <span className="text-red-700 font-semibold">HOLIDAY – SUNDAY</span>.
+        </p>
       </div>
 
       {/* Execution Worker Mode */}

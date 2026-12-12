@@ -4,9 +4,10 @@ import {
   DEFAULT_CONSTRAINT_CONFIG,
   evaluateChromosome,
   normalizeConstraintConfig,
+  repairScheduleSessionConsistency,
   runGeneticAlgorithm,
 } from './geneticAlgorithm.js';
-import { buildEnrollmentMap } from './conflictEvaluator.js';
+import { buildEnrollmentMap, resolveCohortIdentity } from './conflictEvaluator.js';
 import { buildTimetableCSV } from './exportReport.js';
 import {
   DEFAULT_EXAM_DATES,
@@ -46,7 +47,7 @@ test('Genetic Algorithm produces a conflict-free schedule on multi-department se
   assert.deepEqual(result.constraintReport.constraintConfigUsed, DEFAULT_CONSTRAINT_CONFIG);
 });
 
-test('buildTimetableCSV formats headers and rows properly', () => {
+test('buildTimetableCSV formats headers, exam rows, and chronological Sunday holiday rows properly', () => {
   const result = runGeneticAlgorithm(
     INITIAL_EXAMS,
     INITIAL_SUBJECTS,
@@ -62,11 +63,16 @@ test('buildTimetableCSV formats headers and rows properly', () => {
     }
   );
 
-  const csv = buildTimetableCSV(result.schedule);
+  assert.equal(result.conflicts.sundayViolations, 0);
+  assert.ok(result.schedule.every((row) => row.date !== '2026-11-22'));
+
+  const csv = buildTimetableCSV(result.schedule, { availableDates: DEFAULT_EXAM_DATES });
   const lines = csv.split('\n');
-  assert.equal(lines.length, INITIAL_EXAMS.length + 1);
+  assert.equal(lines.length, INITIAL_EXAMS.length + 2);
+  assert.ok(lines[0].includes('Day'));
   assert.ok(lines[0].includes('Subject Code'));
   assert.ok(lines[0].includes('Assigned Invigilator'));
+  assert.ok(lines.some((line) => line.includes('22-11-2026,Sunday') && line.includes('HOLIDAY')));
 });
 
 test('Genetic Algorithm supports SINGLE_DAY scope with one subject per department on a single date', () => {
@@ -377,6 +383,90 @@ test('evaluateChromosome flags mixed FN/AN sessions within same department and b
   assert.equal(mixedEval.geneFlags[1].hasSessionConsistencyViolation, true);
   assert.equal(okEval.sessionConsistencyViolations, 0);
   assert.ok(okEval.fitness > mixedEval.fitness);
+});
+
+test('repairScheduleSessionConsistency unifies mixed cohorts, preserves independent cohorts, and resolves slot collisions', () => {
+  const subjects = [
+    { id: 's1', code: 'TAM', name: 'Tamil', department: 'BCA', batch: '2024', enrolledCount: 40 },
+    { id: 's2', code: 'ENG', name: 'English', department: 'BCA', batch: '2024', enrolledCount: 40 },
+    { id: 's3', code: 'MAT', name: 'Maths', department: 'BCA', batch: '2024', enrolledCount: 40 },
+    { id: 's4', code: 'JV1', name: 'Java', department: 'BCA', batch: '2025', enrolledCount: 40 },
+    { id: 's5', code: 'OS1', name: 'OS', department: 'BCA', batch: '2025', enrolledCount: 40 },
+  ];
+  const halls = [
+    { id: 'h1', hallNumber: 'A-101', capacity: 60, available: true },
+    { id: 'h2', hallNumber: 'A-102', capacity: 60, available: true },
+  ];
+  const faculty = [
+    { id: 'f1', name: 'F1', department: 'CSE', available: true, maxDuties: 6 },
+    { id: 'f2', name: 'F2', department: 'ECE', available: true, maxDuties: 6 },
+  ];
+  const mixedSchedule = [
+    { examId: 'e1', subjectId: 's1', department: 'BCA', batch: '', date: '2026-11-16', session: 'AN (14:00 - 17:00)', hallId: 'h1', invigilatorId: 'f1' },
+    { examId: 'e2', subjectId: 's2', department: 'BCA', batch: '2024', date: '2026-11-19', session: 'FN (09:30 - 12:30)', hallId: 'h1', invigilatorId: 'f1' },
+    { examId: 'e3', subjectId: 's3', department: 'BCA', batch: '2024', date: '2026-11-23', session: 'AN (14:00 - 17:00)', hallId: 'h1', invigilatorId: 'f1' },
+    { examId: 'e4', subjectId: 's4', department: 'BCA', batch: '2025', date: '2026-11-17', session: 'FN (09:30 - 12:30)', hallId: 'h2', invigilatorId: 'f2' },
+    { examId: 'e5', subjectId: 's5', department: 'BCA', batch: '2025', date: '2026-11-20', session: 'FN (09:30 - 12:30)', hallId: 'h2', invigilatorId: 'f2' },
+  ];
+
+  // Empty batch string on schedule item still resolves to subject.batch ('2024')
+  const cohort = resolveCohortIdentity(mixedSchedule[0], [{ id: 'd1', name: 'BCA' }], new Map(subjects.map((s) => [s.id, s])));
+  assert.equal(cohort.normBatch, '2024');
+
+  const repaired = repairScheduleSessionConsistency(mixedSchedule, {
+    departments: [{ id: 'd1', name: 'BCA' }],
+    subjects,
+    halls,
+    faculty,
+  });
+
+  const bca24 = new Set(repaired.slice(0, 3).map((r) => r.session));
+  const bca25 = new Set(repaired.slice(3).map((r) => r.session));
+  assert.equal(bca24.size, 1);
+  assert.equal(bca25.size, 1);
+  assert.equal(repaired[3].session, 'FN (09:30 - 12:30)');
+});
+
+test('runGeneticAlgorithm maintains 100% per-cohort session consistency even under max mutationRate and crossoverRate', () => {
+  const subjects = [
+    { id: 'b24-1', code: 'T1', name: 'Tamil', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'b24-2', code: 'E1', name: 'English', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'b24-3', code: 'M1', name: 'Maths', department: 'BCA', batch: '2024', semester: 3, enrolledCount: 40 },
+    { id: 'b25-1', code: 'J1', name: 'Java', department: 'BCA', batch: '2025', semester: 1, enrolledCount: 40 },
+    { id: 'b25-2', code: 'D1', name: 'DS', department: 'BCA', batch: '2025', semester: 1, enrolledCount: 40 },
+    { id: 'ai24-1', code: 'P1', name: 'Python', department: 'BCA (AI & DS)', batch: '2024', semester: 3, enrolledCount: 35 },
+    { id: 'ai24-2', code: 'S1', name: 'Stats', department: 'BCA (AI & DS)', batch: '2024', semester: 3, enrolledCount: 35 },
+  ];
+  const exams = subjects.map((s, idx) => ({ id: `ex-ext-${idx + 1}`, subjectId: s.id }));
+  const halls = [
+    { id: 'h-1', hallNumber: 'H-101', capacity: 60, available: true },
+    { id: 'h-2', hallNumber: 'H-102', capacity: 60, available: true },
+  ];
+  const faculty = [
+    { id: 'f-1', name: 'Prof. One', department: 'EEE', available: true, maxDuties: 8 },
+    { id: 'f-2', name: 'Prof. Two', department: 'ECE', available: true, maxDuties: 8 },
+  ];
+  const dates = ['2026-11-16', '2026-11-19', '2026-11-23', '2026-11-26', '2026-11-30', '2026-12-03'];
+
+  const result = runGeneticAlgorithm(exams, subjects, halls, faculty, [], {
+    populationSize: 24,
+    generations: 30,
+    mutationRate: 1.0,
+    crossoverRate: 1.0,
+    availableDates: dates,
+  });
+
+  assert.equal(result.conflicts.sessionConsistencyViolations, 0);
+  const byCohort = new Map();
+  for (const row of result.schedule) {
+    const key = `${row.department}::${row.batch}`;
+    if (!byCohort.has(key)) byCohort.set(key, new Set());
+    byCohort.get(key).add(row.session);
+  }
+  assert.equal(byCohort.size, 3);
+  for (const sessionsSet of byCohort.values()) {
+    assert.equal(sessionsSet.size, 1);
+  }
 });
 
 

@@ -157,17 +157,32 @@ test('generateTimetableExcelBuffer builds formatted B.COM sheet sorted chronolog
   assert.equal(ws.views[0].ySplit, 5);
   assert.ok(ws.autoFilter);
 
+  // Filter data rows into real exam rows and Sunday holiday rows
+  const examWorksheetRows = [];
+  const holidayWorksheetRows = [];
+  for (let r = 6; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r);
+    if (row.getCell(6).value === 'HOLIDAY – SUNDAY') {
+      holidayWorksheetRows.push(row);
+    } else {
+      examWorksheetRows.push(row);
+    }
+  }
+
+  assert.equal(examWorksheetRows.length, 5);
+  assert.equal(holidayWorksheetRows.length, 5);
+
   // Chronological order check: 24-04-2026 (English), 23-05-2026 (Social), 25-05-2026 (Tamil), 26-05-2026 (Maths), 27-05-2026 (Science)
   const expectedOrder = [
-    { sno: 1, subject: 'English', iso: '2026-04-24', session: 'FN', time: '09:30 - 12:30' },
-    { sno: 2, subject: 'Social', iso: '2026-05-23', session: 'FN', time: '09:30 - 12:30' },
-    { sno: 3, subject: 'Tamil', iso: '2026-05-25', session: 'FN', time: '09:30 - 12:30' },
-    { sno: 4, subject: 'Maths', iso: '2026-05-26', session: 'AN', time: '14:00 - 17:00' },
-    { sno: 5, subject: 'Science', iso: '2026-05-27', session: 'FN', time: '09:30 - 12:30' },
+    { sno: 1, subject: 'English', iso: '2026-04-24', session: 'FN', time: '09:30 - 12:30', day: 'Friday' },
+    { sno: 2, subject: 'Social', iso: '2026-05-23', session: 'FN', time: '09:30 - 12:30', day: 'Saturday' },
+    { sno: 3, subject: 'Tamil', iso: '2026-05-25', session: 'FN', time: '09:30 - 12:30', day: 'Monday' },
+    { sno: 4, subject: 'Maths', iso: '2026-05-26', session: 'AN', time: '14:00 - 17:00', day: 'Tuesday' },
+    { sno: 5, subject: 'Science', iso: '2026-05-27', session: 'FN', time: '09:30 - 12:30', day: 'Wednesday' },
   ];
 
   expectedOrder.forEach((exp, idx) => {
-    const row = ws.getRow(6 + idx);
+    const row = examWorksheetRows[idx];
     assert.equal(row.getCell(1).value, exp.sno);
     assert.equal(row.getCell(1).alignment.horizontal, 'center');
     assert.equal(row.getCell(2).value, 'B.COM');
@@ -182,10 +197,24 @@ test('generateTimetableExcelBuffer builds formatted B.COM sheet sorted chronolog
     assert.equal(row.getCell(8).value, exp.session);
     assert.equal(row.getCell(8).alignment.horizontal, 'center');
     assert.equal(row.getCell(9).value, exp.time);
+    assert.equal(row.getCell(10).value, exp.day);
   });
 
+  // Verify every Sunday row renders HOLIDAY – SUNDAY in red bold text with light red fill
+  for (const hRow of holidayWorksheetRows) {
+    assert.equal(hRow.getCell(1).value, '—');
+    assert.equal(hRow.getCell(6).value, 'HOLIDAY – SUNDAY');
+    assert.equal(hRow.getCell(8).value, '—');
+    assert.equal(hRow.getCell(9).value, '—');
+    assert.equal(hRow.getCell(10).value, 'Sunday');
+    assert.equal(hRow.getCell(7).value.getUTCDay(), 0);
+    assert.equal(hRow.getCell(6).fill.fgColor.argb, 'FFFEE2E2');
+    assert.equal(hRow.getCell(6).font.color.argb, 'FFB91C1C');
+    assert.equal(hRow.getCell(6).font.bold, true);
+  }
+
   assert.deepEqual(
-    [6, 7, 8, 9, 10].map((r) => formatExcelDateDDMMYYYY(ws.getRow(r).getCell(7).value)),
+    examWorksheetRows.map((row) => formatExcelDateDDMMYYYY(row.getCell(7).value)),
     ['24-04-2026', '23-05-2026', '25-05-2026', '26-05-2026', '27-05-2026']
   );
 });
@@ -282,25 +311,45 @@ test('export SELECTED departments restricts Consolidated and tabs to chosen depa
   assert.equal(prepared.length, 3);
 });
 
-test('buildTimetableCSV handles Firebase Timestamps and outputs DD-MM-YYYY dates', () => {
-  const csv = buildTimetableCSV([
-    {
-      examId: 'c1',
-      date: { toDate: () => new Date('2026-05-25T00:00:00.000Z') },
-      session: 'FN (09:30 - 12:30)',
-      subjectCode: 'COM101',
-      subjectName: 'Tamil',
-      department: 'B.COM',
-      batch: '2025',
-      section: 'Section A',
-      enrolledCount: 60,
-      hallNumber: 'A-101',
-      hallCapacity: 60,
-      invigilatorName: 'Dr. Rao',
-      invigilatorDept: 'B.COM',
-    },
-  ]);
-  assert.ok(csv.includes('25-05-2026'));
+test('buildTimetableCSV handles Firebase Timestamps and outputs DD-MM-YYYY dates plus Sunday holidays', () => {
+  const csv = buildTimetableCSV(
+    [
+      {
+        examId: 'c1',
+        date: { toDate: () => new Date('2026-05-22T00:00:00.000Z') },
+        session: 'FN (09:30 - 12:30)',
+        subjectCode: 'COM101',
+        subjectName: 'Tamil',
+        department: 'B.COM',
+        batch: '2025',
+        section: 'Section A',
+        enrolledCount: 60,
+        hallNumber: 'A-101',
+        hallCapacity: 60,
+        invigilatorName: 'Dr. Rao',
+        invigilatorDept: 'B.COM',
+      },
+      {
+        examId: 'c2',
+        date: { toDate: () => new Date('2026-05-25T00:00:00.000Z') },
+        session: 'FN (09:30 - 12:30)',
+        subjectCode: 'COM102',
+        subjectName: 'English',
+        department: 'B.COM',
+        batch: '2025',
+        section: 'Section A',
+        enrolledCount: 60,
+        hallNumber: 'A-101',
+        hallCapacity: 60,
+        invigilatorName: 'Dr. Rao',
+        invigilatorDept: 'B.COM',
+      },
+    ]
+  );
+  assert.ok(csv.includes('22-05-2026,Friday'));
+  assert.ok(csv.includes('24-05-2026,Sunday'));
+  assert.ok(csv.includes('HOLIDAY – SUNDAY'));
+  assert.ok(csv.includes('25-05-2026,Monday'));
   assert.equal(csv.includes('[object Object]'), false);
 });
 

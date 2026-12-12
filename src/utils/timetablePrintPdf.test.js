@@ -66,27 +66,31 @@ test('preparePrintableTimetableData sorts chronologically, skips invalid dates, 
 
   assert.equal(result.summary.invalidDateCount, 1);
   assert.equal(result.summary.totalExams, 3);
+  assert.equal(result.summary.holidayCount, 1);
   assert.equal(result.summary.departmentCount, 2);
   assert.equal(result.summary.dateRangeLabel, '22-05-2026 to 25-05-2026');
   assert.equal(result.summary.generatedOn, '10-05-2026');
 
-  // Chronological order across all rows
+  // Chronological order across all rows including Sunday holiday
   assert.deepEqual(
-    result.rows.map((r) => [r.sNo, r.dateDisplay, r.subjectCode]),
+    result.rows.map((r) => [r.sNo, r.dateDisplay, r.dayName, r.subjectCode, r.subjectName]),
     [
-      [1, '22-05-2026', 'COM101'],
-      [2, '23-05-2026', 'CS301'],
-      [3, '25-05-2026', 'COM202'],
+      [1, '22-05-2026', 'Friday', 'COM101', 'Financial Accounting'],
+      [2, '23-05-2026', 'Saturday', 'CS301', 'Operating Systems'],
+      ['—', '24-05-2026', 'Sunday', '—', 'HOLIDAY – SUNDAY'],
+      [3, '25-05-2026', 'Monday', 'COM202', 'Corporate Accounting'],
     ]
   );
 
-  // Department-wise grouping resets serial numbers per department
+  // Department-wise grouping resets serial numbers per department and keeps Sunday holiday inside B.COM range
   assert.equal(result.departmentGroups[0].department, 'B.COM');
+  assert.equal(result.departmentGroups[0].examCount, 2);
   assert.deepEqual(
-    result.departmentGroups[0].rows.map((r) => [r.sNo, r.dateDisplay, r.subjectCode]),
+    result.departmentGroups[0].rows.map((r) => [r.sNo, r.dateDisplay, r.subjectCode, Boolean(r.isHoliday)]),
     [
-      [1, '22-05-2026', 'COM101'],
-      [2, '25-05-2026', 'COM202'],
+      [1, '22-05-2026', 'COM101', false],
+      ['—', '24-05-2026', '—', true],
+      [2, '25-05-2026', 'COM202', false],
     ]
   );
   assert.equal(result.departmentGroups[1].department, 'Computer Science');
@@ -168,7 +172,7 @@ test('preparePrintableTimetableData isolates academic batches strictly and creat
     },
     {
       examId: 'b-missing',
-      date: '2026-05-24',
+      date: '2026-05-25',
       session: 'FN (09:30 - 12:30)',
       subjectCode: 'OLD99',
       subjectName: 'Legacy Paper',
@@ -186,6 +190,7 @@ test('preparePrintableTimetableData isolates academic batches strictly and creat
     allBatches.departmentGroups[0].batchSections.map((s) => s.batch),
     ['2024', '2025', 'Unassigned']
   );
+  assert.ok(allBatches.rows.some((r) => r.isHoliday && r.dateDisplay === '24-05-2026' && r.dayName === 'Sunday'));
 
   const only2024 = preparePrintableTimetableData(multiBatchSchedule, {
     departmentFilter: 'BCA',

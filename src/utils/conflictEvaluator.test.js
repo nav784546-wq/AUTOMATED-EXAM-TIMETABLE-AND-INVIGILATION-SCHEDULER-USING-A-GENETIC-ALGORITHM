@@ -180,9 +180,9 @@ test('independent sessions per department and batch pass validation when each co
     // BCA 2024 -> all AN
     { examId: 'b24-1', subjectCode: 'PY1', subjectName: 'Python', department: 'BCA', batch: '2024', date: '2026-11-16', session: 'AN (14:00 - 17:00)', hallId: 'h1', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f1' },
     { examId: 'b24-2', subjectCode: 'DB1', subjectName: 'DBMS', department: 'BCA', batch: '2024', date: '2026-11-19', session: 'AN (14:00 - 17:00)', hallId: 'h1', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f1' },
-    // BCA 2025 -> all FN
-    { examId: 'b25-1', subjectCode: 'JV1', subjectName: 'Java', department: 'BCA', batch: '2025', date: '2026-11-22', session: 'FN (09:30 - 12:30)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
-    { examId: 'b25-2', subjectCode: 'OS1', subjectName: 'Operating Systems', department: 'BCA', batch: '2025', date: '2026-11-25', session: 'FN (09:30 - 12:30)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
+    // BCA 2025 -> all FN (Nov 23 is Monday)
+    { examId: 'b25-1', subjectCode: 'JV1', subjectName: 'Java', department: 'BCA', batch: '2025', date: '2026-11-23', session: 'FN (09:30 - 12:30)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
+    { examId: 'b25-2', subjectCode: 'OS1', subjectName: 'Operating Systems', department: 'BCA', batch: '2025', date: '2026-11-26', session: 'FN (09:30 - 12:30)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
     // BCA (AI & DS) 2024 -> all FN
     { examId: 'ai24-1', subjectCode: 'ML1', subjectName: 'ML', department: 'BCA (AI & DS)', batch: '2024', date: '2026-11-16', session: 'FN (09:30 - 12:30)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
   ];
@@ -196,5 +196,23 @@ test('independent sessions per department and batch pass validation when each co
   const bca2025 = complete.batchSessionConsistency.cohortSessions.find((c) => c.department === 'BCA' && c.batch === '2025');
   assert.equal(bca2024?.consistentSession, 'AN');
   assert.equal(bca2025?.consistentSession, 'FN');
+});
+
+test('Sunday examinations in either FN or AN are flagged as mandatory holiday violations', () => {
+  const sundaySchedule = [
+    { examId: 'sun-fn', subjectCode: 'TAM1', subjectName: 'Tamil', department: 'BCA', batch: '2024', date: '2026-12-13', session: 'FN (09:30 - 12:30)', hallId: 'h1', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f1' },
+    { examId: 'mon-an', subjectCode: 'ENG1', subjectName: 'English', department: 'BCA', batch: '2025', date: '2026-12-14', session: 'AN (14:00 - 17:00)', hallId: 'h2', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f2' },
+    { examId: 'sun-an', subjectCode: 'MAT1', subjectName: 'Maths', department: 'B.Com', batch: '2024', date: '2026-11-22', session: 'AN (14:00 - 17:00)', hallId: 'h1', hallCapacity: 60, enrolledCount: 40, invigilatorId: 'f1' },
+  ];
+  const faculty = [{ id: 'f1', available: true }, { id: 'f2', available: true }];
+  const halls = [{ id: 'h1', capacity: 60, available: true }, { id: 'h2', capacity: 60, available: true }];
+  const complete = validateCompleteExamTimetable(sundaySchedule, { halls, faculty });
+
+  assert.equal(complete.isValid, false);
+  assert.equal(complete.conflicts.sundayViolations, 2);
+  assert.equal(complete.sundayScheduling.valid, false);
+  assert.equal(complete.schedule.find((r) => r.examId === 'sun-fn')?.hasSundayViolation, true);
+  assert.equal(complete.schedule.find((r) => r.examId === 'sun-an')?.hasSundayViolation, true);
+  assert.equal(complete.schedule.find((r) => r.examId === 'mon-an')?.hasSundayViolation, false);
 });
 

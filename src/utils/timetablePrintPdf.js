@@ -6,8 +6,18 @@ import {
   formatExcelDateDDMMYYYY,
   parseScheduleDate,
 } from './excelTimetableExport.js';
+import { SUNDAY_HOLIDAY_LABEL, expandScheduleWithSundayHolidays } from './scheduleHelpers.js';
 
 const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAY_FULL = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
 
 export const DEFAULT_PRINT_INSTITUTION_NAME =
   'ExamGrid GA — Office of the Controller of Examinations';
@@ -18,6 +28,13 @@ export function getDayOfWeekShort(parsedDate) {
     return '—';
   }
   return WEEKDAY_SHORT[parsedDate.excelDate.getUTCDay()] || '—';
+}
+
+export function getDayOfWeekFull(parsedDate) {
+  if (!parsedDate || !(parsedDate.excelDate instanceof Date) || Number.isNaN(parsedDate.excelDate.getTime())) {
+    return '—';
+  }
+  return WEEKDAY_FULL[parsedDate.excelDate.getUTCDay()] || '—';
 }
 
 function isExportableRow(item) {
@@ -96,7 +113,7 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
       examId: item.examId || `print-row-${idx + 1}`,
       dateIso: parsedDate.iso,
       dateDisplay: parsedDate.display,
-      dayName: getDayOfWeekShort(parsedDate),
+      dayName: getDayOfWeekFull(parsedDate),
       sessionCode,
       sessionRank,
       examTime: examTime || (sessionCode === 'FN' ? '09:30 - 12:30' : sessionCode === 'AN' ? '14:00 - 17:00' : '—'),
@@ -115,6 +132,8 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
       invigilatorName: invigilatorName || '—',
       invigilatorDept,
       hasConflict,
+      isHoliday: false,
+      isSunday: false,
     });
   }
 
@@ -128,13 +147,61 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
     return a.subjectName.localeCompare(b.subjectName);
   });
 
-  const rows = normalized.map((row, index) => ({
-    ...row,
-    sNo: index + 1,
-  }));
+  const includeSundays = options?.includeSundayHolidays !== false;
+  const availableDates = Array.isArray(options?.availableDates) ? options.availableDates : [];
+
+  const toPrintRowsWithSundays = (examRows, { departmentLabel = '', batchLabel = '' } = {}) => {
+    const merged =
+      includeSundays && examRows.length > 0
+        ? expandScheduleWithSundayHolidays(examRows, {
+            availableDates,
+            department: departmentLabel,
+            batch: batchLabel,
+          })
+        : [...examRows];
+
+    let seq = 0;
+    return merged.map((entry) => {
+      if (entry.isHoliday) {
+        return {
+          examId: `${entry.examId}${departmentLabel ? `-${departmentLabel}` : ''}${batchLabel ? `-${batchLabel}` : ''}`,
+          sNo: '—',
+          dateIso: entry.dateIso,
+          dateDisplay: entry.dateDisplay,
+          dayName: 'Sunday',
+          sessionCode: '—',
+          sessionRank: 2,
+          examTime: '—',
+          sessionDisplay: '—',
+          subjectCode: '—',
+          subjectName: SUNDAY_HOLIDAY_LABEL,
+          department: departmentLabel || '—',
+          batch: '—',
+          rawBatch: '',
+          section: '—',
+          rawSection: '',
+          enrolledCount: null,
+          hallNumber: '—',
+          hallCapacity: null,
+          invigilatorName: '—',
+          invigilatorDept: '',
+          hasConflict: false,
+          isHoliday: true,
+          isSunday: true,
+        };
+      }
+      seq += 1;
+      return {
+        ...entry,
+        sNo: seq,
+      };
+    });
+  };
+
+  const rows = toPrintRowsWithSundays(normalized);
 
   const deptMap = new Map();
-  for (const row of rows) {
+  for (const row of normalized) {
     if (!deptMap.has(row.department)) deptMap.set(row.department, []);
     deptMap.get(row.department).push(row);
   }
@@ -152,18 +219,17 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
         .sort((a, b) => a[0].localeCompare(b[0]))
         .map(([batchName, bItems]) => ({
           batch: batchName,
-          rows: bItems.map((item, bIdx) => ({
-            ...item,
-            sNo: bIdx + 1,
-          })),
+          examCount: bItems.length,
+          rows: toPrintRowsWithSundays(bItems, {
+            departmentLabel: department,
+            batchLabel: batchName,
+          }),
         }));
 
       return {
         department,
-        rows: items.map((item, idx) => ({
-          ...item,
-          sNo: idx + 1,
-        })),
+        examCount: items.length,
+        rows: toPrintRowsWithSundays(items, { departmentLabel: department }),
         batchSections,
       };
     });
@@ -178,7 +244,7 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
           uniqueDates[uniqueDates.length - 1]
         )}`;
 
-  const uniqueBatches = Array.from(new Set(rows.map((r) => r.rawBatch).filter(Boolean))).sort();
+  const uniqueBatches = Array.from(new Set(normalized.map((r) => r.rawBatch).filter(Boolean))).sort();
   const batchLabel =
     options?.academicBatch && options.academicBatch !== 'ALL'
       ? `Batch ${options.academicBatch}`
@@ -194,12 +260,14 @@ export function preparePrintableTimetableData(schedule = [], options = {}) {
       : `All Departments (${departmentGroups.length})`;
 
   const generatedOn = formatExcelDateDDMMYYYY(options?.generatedAt || new Date());
+  const holidayCount = rows.filter((r) => r.isHoliday).length;
 
   return {
     rows,
     departmentGroups,
     summary: {
-      totalExams: rows.length,
+      totalExams: normalized.length,
+      holidayCount,
       departmentCount: departmentGroups.length,
       dateRangeLabel,
       batchLabel,
@@ -226,9 +294,9 @@ export function getPrintableColumns({
   const cols = [
     { key: 'sNo', header: 'S.No.', align: 'center', pdfWidth: 30 },
     { key: 'dateDisplay', header: 'Exam Date', align: 'center', pdfWidth: 66 },
-    { key: 'dayName', header: 'Day', align: 'center', pdfWidth: 34 },
-    { key: 'sessionDisplay', header: 'Session & Time', align: 'left', pdfWidth: 108 },
-    { key: 'subjectCode', header: 'Course Code', align: 'left', pdfWidth: 66 },
+    { key: 'dayName', header: 'Day', align: 'center', pdfWidth: 54 },
+    { key: 'sessionDisplay', header: 'Session & Time', align: 'left', pdfWidth: 102 },
+    { key: 'subjectCode', header: 'Course Code', align: 'left', pdfWidth: 64 },
     { key: 'subjectName', header: 'Subject Name', align: 'left', pdfWidth: undefined },
   ];
 
@@ -290,7 +358,7 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
   const timetableConfirmed = Boolean(options?.timetableConfirmed);
 
   const prepared = preparePrintableTimetableData(schedule, options);
-  if (prepared.rows.length === 0) {
+  if (prepared.summary.totalExams === 0) {
     throw new Error('Cannot generate PDF: no scheduled examinations with valid dates match the current view.');
   }
 
@@ -372,6 +440,17 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
         fillColor: [248, 250, 252],
       },
       columnStyles,
+      didParseCell(data) {
+        if (data.section === 'body') {
+          const rowData = rows[data.row.index];
+          if (rowData?.isHoliday) {
+            data.cell.styles.fillColor = [254, 226, 226];
+            data.cell.styles.textColor = [185, 28, 28];
+            data.cell.styles.fontStyle = 'bold';
+            data.cell.styles.lineColor = [252, 165, 165];
+          }
+        }
+      },
     });
 
     return doc.lastAutoTable.finalY;
@@ -400,11 +479,13 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
         cursorY = 44;
       }
 
+      const groupExamCount =
+        group.examCount ?? group.rows.filter((r) => !r.isHoliday).length;
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(15, 23, 42);
       doc.text(
-        `${group.department}  (${group.rows.length} ${group.rows.length === 1 ? 'Examination' : 'Examinations'})`,
+        `${group.department}  (${groupExamCount} ${groupExamCount === 1 ? 'Examination' : 'Examinations'})`,
         marginX,
         cursorY
       );
@@ -416,11 +497,13 @@ export function buildTimetablePDFDocument(schedule = [], options = {}) {
             doc.addPage();
             cursorY = 44;
           }
+          const batchExamCount =
+            bSec.examCount ?? bSec.rows.filter((r) => !r.isHoliday).length;
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(9);
           doc.setTextColor(30, 58, 138);
           doc.text(
-            `Batch ${bSec.batch} (${bSec.rows.length} ${bSec.rows.length === 1 ? 'Paper' : 'Papers'})`,
+            `Batch ${bSec.batch} (${batchExamCount} ${batchExamCount === 1 ? 'Paper' : 'Papers'})`,
             marginX,
             cursorY
           );
@@ -492,7 +575,8 @@ export function downloadTimetablePDF(schedule = [], options = {}) {
   doc.save(filename);
   return {
     filename,
-    rowCount: prepared.rows.length,
+    rowCount: prepared.summary.totalExams,
+    holidayCount: prepared.summary.holidayCount,
     departmentCount: prepared.departmentGroups.length,
     invalidDateCount: prepared.summary.invalidDateCount,
   };

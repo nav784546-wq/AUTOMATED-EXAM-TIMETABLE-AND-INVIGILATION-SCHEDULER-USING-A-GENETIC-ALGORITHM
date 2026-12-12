@@ -1,15 +1,24 @@
 import ExcelJS from 'exceljs';
+import { SUNDAY_HOLIDAY_LABEL, getWeekdayName } from './conflictEvaluator.js';
+import { enumerateSundayHolidays } from './scheduleHelpers.js';
 
 const EXCEL_INVALID_SHEET_CHARS_RE = /[:\\/?*[\]]/g;
 const DEFAULT_INSTITUTION_NAME = 'ExamGrid GA — Examination Controller Portal';
 
 const BORDER_COLOR = { argb: 'FFCBD5E1' };
 const HEADER_BORDER_COLOR = { argb: 'FF1E3A8A' };
+const SUNDAY_BORDER_COLOR = { argb: 'FFFCA5A5' };
 const THIN_CELL_BORDER = {
   top: { style: 'thin', color: BORDER_COLOR },
   left: { style: 'thin', color: BORDER_COLOR },
   bottom: { style: 'thin', color: BORDER_COLOR },
   right: { style: 'thin', color: BORDER_COLOR },
+};
+const SUNDAY_CELL_BORDER = {
+  top: { style: 'thin', color: SUNDAY_BORDER_COLOR },
+  left: { style: 'thin', color: SUNDAY_BORDER_COLOR },
+  bottom: { style: 'thin', color: SUNDAY_BORDER_COLOR },
+  right: { style: 'thin', color: SUNDAY_BORDER_COLOR },
 };
 const HEADER_CELL_BORDER = {
   top: { style: 'thin', color: HEADER_BORDER_COLOR },
@@ -28,6 +37,7 @@ export const TIMETABLE_EXCEL_COLUMNS = [
   { key: 'examDate', header: 'Examination Date', align: 'center', minWidth: 18, maxWidth: 20 },
   { key: 'session', header: 'Session', align: 'center', minWidth: 11, maxWidth: 14 },
   { key: 'examTime', header: 'Examination Time', align: 'center', minWidth: 18, maxWidth: 24 },
+  { key: 'dayName', header: 'Day', align: 'center', minWidth: 12, maxWidth: 16 },
 ];
 
 function pad2(num) {
@@ -466,11 +476,14 @@ function normalizeCandidateRecords(scheduleData = [], departmentData = [], optio
       parsedDate,
       dateIso: parsedDate.iso,
       dateDisplay: parsedDate.display,
+      dayName: getWeekdayName(parsedDate.iso) || '—',
       sessionCode,
       sessionRank,
       examTime,
       hallNumber: String(item.hallNumber || '').trim(),
       invigilatorName: String(item.invigilatorName || '').trim(),
+      isHoliday: false,
+      isSunday: false,
     });
   }
 
@@ -601,11 +614,62 @@ function resolveScopedRowsAndDepartments(rows, departmentData, options = {}) {
   return { effectiveScope, scopedRows, targetDepartmentOrder };
 }
 
+function expandExcelRowsWithSundayHolidays(
+  validExamRows = [],
+  { availableDates = [], defaultDepartment = '—', includeSundayHolidays = true } = {}
+) {
+  if (!includeSundayHolidays || validExamRows.length === 0) {
+    return [...validExamRows];
+  }
+  const sundays = enumerateSundayHolidays(validExamRows, { availableDates });
+  if (sundays.length === 0) return [...validExamRows];
+
+  const holidayRows = [];
+  for (const s of sundays) {
+    const parsedDate = parseScheduleDate(s.iso);
+    if (!parsedDate) continue;
+    holidayRows.push({
+      examId: `holiday-${s.iso}`,
+      department: defaultDepartment,
+      courseProgramme: '—',
+      subjectCode: '—',
+      subjectName: SUNDAY_HOLIDAY_LABEL,
+      section: '—',
+      batch: '—',
+      parsedDate,
+      dateIso: s.iso,
+      dateDisplay: parsedDate.display,
+      dayName: 'Sunday',
+      sessionCode: '—',
+      sessionRank: 2,
+      examTime: '—',
+      isHoliday: true,
+      isSunday: true,
+    });
+  }
+
+  const combined = [...validExamRows, ...holidayRows];
+  combined.sort((a, b) => {
+    if (a.dateIso !== b.dateIso) return a.dateIso.localeCompare(b.dateIso);
+    if (Boolean(a.isHoliday) !== Boolean(b.isHoliday)) return a.isHoliday ? 1 : -1;
+    if (a.sessionRank !== b.sessionRank) return a.sessionRank - b.sessionRank;
+    const deptCmp = a.department.localeCompare(b.department);
+    if (deptCmp !== 0) return deptCmp;
+    const batchCmp = a.batch.localeCompare(b.batch);
+    if (batchCmp !== 0) return batchCmp;
+    const secCmp = a.section.localeCompare(b.section);
+    if (secCmp !== 0) return secCmp;
+    return a.subjectName.localeCompare(b.subjectName);
+  });
+  return combined;
+}
+
 function populateTimetableWorksheet(worksheet, rows, meta = {}) {
   const totalCols = TIMETABLE_EXCEL_COLUMNS.length;
   const institutionName = String(meta.institutionName || DEFAULT_INSTITUTION_NAME).trim();
   const departmentLabel = String(meta.departmentLabel || 'All Departments').trim();
-  const batchValues = Array.from(new Set(rows.map((r) => r.batch).filter(Boolean))).sort();
+  const realRows = rows.filter((r) => !r.isHoliday);
+  const batchValues = Array.from(new Set(realRows.map((r) => r.batch).filter(Boolean))).sort();
   const batchLabel =
     String(meta.academicBatch || '').trim() ||
     (batchValues.length > 0 ? batchValues.join(', ') : 'All Batches');
@@ -636,7 +700,7 @@ function populateTimetableWorksheet(worksheet, rows, meta = {}) {
   scopeRow.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
 
   const summaryRow = worksheet.addRow([
-    `Total Scheduled Examinations: ${rows.length}   |   Date Format: DD-MM-YYYY   |   Generated: ${exportedOn}`,
+    `Total Scheduled Examinations: ${realRows.length}   |   Date Format: DD-MM-YYYY   |   Generated: ${exportedOn}`,
   ]);
   worksheet.mergeCells(4, 1, 4, totalCols);
   summaryRow.height = 18;
@@ -667,9 +731,12 @@ function populateTimetableWorksheet(worksheet, rows, meta = {}) {
   const colMaxLengths = TIMETABLE_EXCEL_COLUMNS.map((c) => c.header.length + 3);
 
   // Row 6+: Data rows (no blank rows or merged cells inside the data table)
+  let realSeq = 0;
   rows.forEach((item, idx) => {
+    const isHoliday = Boolean(item.isHoliday);
+    const snoVal = isHoliday ? '—' : ++realSeq;
     const rowValues = [
-      idx + 1,
+      snoVal,
       item.department,
       item.courseProgramme,
       item.section || '—',
@@ -678,24 +745,26 @@ function populateTimetableWorksheet(worksheet, rows, meta = {}) {
       item.parsedDate ? item.parsedDate.excelDate : item.dateDisplay || '',
       item.sessionCode,
       item.examTime || '—',
+      item.dayName || getWeekdayName(item.dateIso) || '—',
     ];
 
     const dataRow = worksheet.addRow(rowValues);
     dataRow.height = 21;
     const isEvenStripe = idx % 2 === 1;
-    const rowBg = isEvenStripe ? 'FFF8FAFC' : 'FFFFFFFF';
+    const rowBg = isHoliday ? 'FFFEE2E2' : isEvenStripe ? 'FFF8FAFC' : 'FFFFFFFF';
+    const fontColor = isHoliday ? 'FFB91C1C' : 'FF0F172A';
 
     dataRow.eachCell((cell, colNumber) => {
       const colDef = TIMETABLE_EXCEL_COLUMNS[colNumber - 1];
       cell.font = {
         name: 'Calibri',
         size: 10.5,
-        bold: colDef.key === 'examDate',
-        color: { argb: 'FF0F172A' },
+        bold: isHoliday || colDef.key === 'examDate',
+        color: { argb: fontColor },
       };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowBg } };
       cell.alignment = { horizontal: colDef.align, vertical: 'middle' };
-      cell.border = THIN_CELL_BORDER;
+      cell.border = isHoliday ? SUNDAY_CELL_BORDER : THIN_CELL_BORDER;
 
       if (colDef.key === 'examDate' && item.parsedDate) {
         cell.numFmt = 'dd-mm-yyyy';
@@ -805,10 +874,19 @@ export function buildDepartmentTimetableWorkbook(
     (options?.includeConsolidated !== false &&
       (effectiveScope === 'ALL' || targetDepartmentOrder.length > 1));
 
+  const includeSundayHolidays = options?.includeSundayHolidays !== false;
+  const availableDates = Array.isArray(options?.availableDates) ? options.availableDates : [];
+
+  const consolidatedRows = expandExcelRowsWithSundayHolidays(scopedRows, {
+    availableDates,
+    defaultDepartment: '—',
+    includeSundayHolidays,
+  });
+
   if (shouldIncludeConsolidated) {
     const consolidatedName = sanitizeWorksheetName('Consolidated Timetable', usedSheetNames);
     const ws = workbook.addWorksheet(consolidatedName);
-    populateTimetableWorksheet(ws, scopedRows, {
+    populateTimetableWorksheet(ws, consolidatedRows, {
       ...options,
       departmentLabel:
         targetDepartmentOrder.length === 1
@@ -826,9 +904,15 @@ export function buildDepartmentTimetableWorkbook(
     );
     if (deptRows.length === 0) continue;
 
+    const deptExpandedRows = expandExcelRowsWithSundayHolidays(deptRows, {
+      availableDates,
+      defaultDepartment: deptName,
+      includeSundayHolidays,
+    });
+
     const sheetName = sanitizeWorksheetName(deptName, usedSheetNames);
     const ws = workbook.addWorksheet(sheetName);
-    populateTimetableWorksheet(ws, deptRows, {
+    populateTimetableWorksheet(ws, deptExpandedRows, {
       ...options,
       departmentLabel: deptName,
     });
@@ -838,7 +922,7 @@ export function buildDepartmentTimetableWorkbook(
   if (createdSheets.length === 0) {
     const fallbackName = sanitizeWorksheetName('Consolidated Timetable', usedSheetNames);
     const ws = workbook.addWorksheet(fallbackName);
-    populateTimetableWorksheet(ws, scopedRows, {
+    populateTimetableWorksheet(ws, consolidatedRows, {
       ...options,
       departmentLabel:
         options?.currentDepartment && options.currentDepartment !== 'ALL'
@@ -853,6 +937,7 @@ export function buildDepartmentTimetableWorkbook(
   return {
     workbook,
     rows: scopedRows,
+    exportedRows: consolidatedRows,
     sheetNames: createdSheets,
     departmentsExported: targetDepartmentOrder,
     exportScope: effectiveScope,

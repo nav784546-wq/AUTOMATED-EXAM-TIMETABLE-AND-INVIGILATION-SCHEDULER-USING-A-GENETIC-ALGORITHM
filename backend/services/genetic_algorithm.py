@@ -3,6 +3,8 @@ import random
 from typing import Any, Dict, List, Optional
 
 from backend.services.exam_date_validation import (
+    get_next_eligible_non_sunday_date,
+    is_sunday_date,
     normalize_scheduling_policy,
     parse_exam_date,
     resolve_cohort_identity,
@@ -15,6 +17,20 @@ SESSIONS = ['FN (09:30 - 12:30)', 'AN (14:00 - 17:00)']
 DEFAULT_DATES = [f"2026-11-{day:02d}" for day in range(16, 26)]
 
 
+def _count_max_spaced_dates(sorted_iso_dates: List[str], step_days: int) -> int:
+    count = 0
+    last_dt = None
+    safe_step = max(1, int(step_days or 1))
+    for iso in sorted_iso_dates:
+        dt = parse_exam_date(iso)
+        if dt is None:
+            continue
+        if last_dt is None or (dt - last_dt).days >= safe_step:
+            count += 1
+            last_dt = dt
+    return count
+
+
 def _extend_dates_if_needed(
     dates: List[str],
     exams: List[Dict[str, Any]],
@@ -23,11 +39,15 @@ def _extend_dates_if_needed(
     policy: Dict[str, Any],
     is_single_day: bool,
 ) -> List[str]:
-    clean_dates = sorted({d for d in (dates or DEFAULT_DATES) if parse_exam_date(d) is not None})
-    if not clean_dates:
-        clean_dates = list(DEFAULT_DATES)
+    raw_valid = sorted({d for d in (dates or DEFAULT_DATES) if parse_exam_date(d) is not None})
+    if not raw_valid:
+        raw_valid = list(DEFAULT_DATES)
     if is_single_day:
-        return [clean_dates[0]]
+        return [get_next_eligible_non_sunday_date(raw_valid[0])]
+
+    clean_dates = [d for d in raw_valid if not is_sunday_date(d)]
+    if not clean_dates:
+        clean_dates = [get_next_eligible_non_sunday_date(raw_valid[0])]
 
     dept_counts: Dict[str, int] = {}
     for ex in exams:
@@ -50,13 +70,23 @@ def _extend_dates_if_needed(
     last_dt = parse_exam_date(clean_dates[-1])
     if first_dt and last_dt:
         current_span = (last_dt - first_dt).days + 1
-        out = list(clean_dates)
+        out = sorted(list(clean_dates))
         next_dt = last_dt + timedelta(days=1)
-        while current_span < needed_span_days or len(out) < needed_span_days:
-            iso = next_dt.isoformat()
-            if iso not in out:
-                out.append(iso)
-            current_span = (next_dt - first_dt).days + 1
+        guard = 0
+        while guard < 365:
+            guard += 1
+            if (
+                current_span >= needed_span_days
+                and len(out) >= max(1, max_dept_exams)
+                and _count_max_spaced_dates(out, step) >= max(1, max_dept_exams)
+            ):
+                break
+            if next_dt.weekday() != 6:
+                iso = next_dt.isoformat()
+                if iso not in out:
+                    out.append(iso)
+                    out.sort()
+                current_span = (next_dt - first_dt).days + 1
             next_dt = next_dt + timedelta(days=1)
         return sorted(out)
     return clean_dates
@@ -216,6 +246,7 @@ def evaluate_chromosome(
         policy=effective_pol,
     )
 
+    sunday_ids = set(val_report['sundayScheduling']['violatingExamIds'])
     student_clash_ids = set(val_report['studentConflicts']['violatingExamIds'])
     same_day_ids = set(val_report['oneExamPerDay']['violatingExamIds'])
     gap_ids = set(val_report['minimumExamGap']['violatingExamIds'])
@@ -225,6 +256,7 @@ def evaluate_chromosome(
 
     for gene in chromosome:
         eid = gene['examId']
+        gene['hasSundayViolation'] = eid in sunday_ids
         gene['hasStudentClash'] = eid in student_clash_ids
         gene['hasDepartmentDateViolation'] = eid in same_day_ids
         gene['hasDepartmentGapViolation'] = eid in gap_ids
@@ -233,7 +265,8 @@ def evaluate_chromosome(
         gene['hasDepartmentWarning'] = (eid in warning_ids) and not gene['hasStudentClash']
 
     dept_policy_violations = (
-        val_report['counts']['sessionConsistencyViolations']
+        val_report['counts']['sundayViolations']
+        + val_report['counts']['sessionConsistencyViolations']
         + val_report['counts']['departmentSameDayViolations']
         + val_report['counts']['departmentGapViolations']
         + val_report['counts']['departmentIndependenceViolations']
@@ -242,8 +275,9 @@ def evaluate_chromosome(
     total_hard = hard_conflicts + student_clashes + dept_policy_violations
     soft_violations += len(val_report['studentConflicts']['warnings'])
 
+    sess_cons_violations = int(val_report['counts']['sessionConsistencyViolations'])
     fitness = 100.0 / (1.0 + total_hard * 25.0 + soft_violations * 2.5)
-    return fitness, total_hard, soft_violations
+    return fitness, total_hard, soft_violations, sess_cons_violations
 
 
 def _enforce_cohort_session_consistency(
@@ -262,13 +296,13 @@ def _enforce_cohort_session_consistency(
         needs_repair = False
         for idx in indices:
             tok = short_session_label(chromosome[idx].get('session'))
-            if tok and tok not in allowed_tokens:
+            if not tok or tok == 'SLOT' or tok not in allowed_tokens:
                 needs_repair = True
             session_counts[tok] = session_counts.get(tok, 0) + 1
         if len(session_counts) <= 1 and not needs_repair:
             continue
 
-        best_session = effective_sessions[0]
+        best_sessions = [effective_sessions[0]]
         best_collisions = 10**9
         best_count = -1
         for cand_sess in effective_sessions:
@@ -288,10 +322,13 @@ def _enforce_cohort_session_consistency(
             if collisions < best_collisions or (collisions == best_collisions and existing_cnt > best_count):
                 best_collisions = collisions
                 best_count = existing_cnt
-                best_session = cand_sess
+                best_sessions = [cand_sess]
+            elif collisions == best_collisions and existing_cnt == best_count:
+                best_sessions.append(cand_sess)
 
+        chosen_session = random.choice(best_sessions)
         for idx in indices:
-            chromosome[idx]['session'] = best_session
+            chromosome[idx]['session'] = chosen_session
 
 
 def run_genetic_algorithm(
@@ -320,7 +357,7 @@ def run_genetic_algorithm(
     subjects_map = {s['id']: s for s in subjects}
 
     if is_single_day:
-        single_date = config.get('singleDayDate') or raw_dates[0]
+        single_date = get_next_eligible_non_sunday_date(config.get('singleDayDate') or raw_dates[0])
         effective_dates = [single_date]
         single_session = config.get('singleDaySession')
         effective_sessions = (
@@ -410,6 +447,7 @@ def run_genetic_algorithm(
     best_fitness = -1.0
     best_hard_conflicts = 9999
     best_soft_violations = 9999
+    best_sess_violations = 9999
     fitness_history = []
 
     best_gen = 0
@@ -417,7 +455,7 @@ def run_genetic_algorithm(
     for gen in range(generations):
         evaluated = []
         for chromo in population:
-            fit, hard, soft = evaluate_chromosome(
+            fit, hard, soft, sess_viol = evaluate_chromosome(
                 chromo,
                 subjects_map,
                 halls_map,
@@ -427,12 +465,13 @@ def run_genetic_algorithm(
                 policy=pol,
                 is_single_day=is_single_day,
             )
-            evaluated.append((chromo, fit, hard, soft))
-            if fit > best_fitness:
+            evaluated.append((chromo, fit, hard, soft, sess_viol))
+            if (sess_viol < best_sess_violations) or (sess_viol == best_sess_violations and fit > best_fitness):
                 best_fitness = fit
                 best_chromosome = [dict(g) for g in chromo]
                 best_hard_conflicts = hard
                 best_soft_violations = soft
+                best_sess_violations = sess_viol
                 best_gen = gen + 1
 
         fitness_history.append({
@@ -446,7 +485,7 @@ def run_genetic_algorithm(
         elif early_stop_gens == 0 and best_hard_conflicts == 0 and gen >= 15:
             break
 
-        evaluated_sorted = sorted(evaluated, key=lambda x: x[1], reverse=True)
+        evaluated_sorted = sorted(evaluated, key=lambda x: (x[4] == 0, x[1]), reverse=True)
         new_pop = []
         for idx in range(elitism_count):
             elite_chrom = evaluated_sorted[idx][0] if idx < len(evaluated_sorted) else best_chromosome
@@ -455,11 +494,20 @@ def run_genetic_algorithm(
 
         while len(new_pop) < pop_size:
             k_tour = min(tournament_size, len(evaluated))
-            c1 = max(random.sample(evaluated, k_tour), key=lambda x: x[1])[0]
-            c2 = max(random.sample(evaluated, k_tour), key=lambda x: x[1])[0]
+            c1 = max(random.sample(evaluated, k_tour), key=lambda x: (x[4] == 0, x[1]))[0]
+            c2 = max(random.sample(evaluated, k_tour), key=lambda x: (x[4] == 0, x[1]))[0]
 
             if random.random() < crossover_rate:
                 child = [dict(c1[i] if random.random() < 0.5 else c2[i]) for i in range(len(c1))]
+                # Preserve cohort-level session inheritance during crossover
+                for indices in cohort_index_groups.values():
+                    if not indices:
+                        continue
+                    donor = c1 if random.random() < 0.5 else c2
+                    donor_sess = donor[indices[0]].get('session')
+                    if donor_sess:
+                        for idx in indices:
+                            child[idx]['session'] = donor_sess
             else:
                 child = [dict(g) for g in c1]
 
@@ -491,6 +539,61 @@ def run_genetic_algorithm(
         population = new_pop
 
     if best_chromosome is not None:
+        for idx, g in enumerate(best_chromosome):
+            if is_sunday_date(g.get('date')):
+                sub = subjects_map.get(g.get('subjectId'), {})
+                dept_key, _ = resolve_department_identity(
+                    {'subjectId': g.get('subjectId'), 'department': sub.get('department'), 'departmentId': sub.get('departmentId')},
+                    departments,
+                    subjects_map,
+                )
+                g_tok = short_session_label(g.get('session'))
+                peer_dts = []
+                for o_idx, og in enumerate(best_chromosome):
+                    if o_idx == idx or is_sunday_date(og.get('date')):
+                        continue
+                    o_sub = subjects_map.get(og.get('subjectId'), {})
+                    o_dept, _ = resolve_department_identity(
+                        {'subjectId': og.get('subjectId'), 'department': o_sub.get('department'), 'departmentId': o_sub.get('departmentId')},
+                        departments,
+                        subjects_map,
+                    )
+                    if o_dept == dept_key:
+                        pdt = parse_exam_date(og.get('date'))
+                        if pdt is not None:
+                            peer_dts.append(pdt)
+
+                min_step = max(1, min_day_diff)
+                chosen_date = None
+                for cand in effective_dates:
+                    if is_sunday_date(cand):
+                        continue
+                    cand_dt = parse_exam_date(cand)
+                    if cand_dt is None:
+                        continue
+                    gap_ok = all(abs((cand_dt - pdt).days) >= min_step for pdt in peer_dts)
+                    slot_free = not any(
+                        o_idx != idx
+                        and og.get('date') == cand
+                        and short_session_label(og.get('session')) == g_tok
+                        and (og.get('hallId') == g.get('hallId') or og.get('facultyId') == g.get('facultyId'))
+                        for o_idx, og in enumerate(best_chromosome)
+                    )
+                    if gap_ok and slot_free:
+                        chosen_date = cand
+                        break
+                if not chosen_date:
+                    chosen_date = next(
+                        (
+                            cand for cand in effective_dates
+                            if not is_sunday_date(cand)
+                            and (cand_dt := parse_exam_date(cand)) is not None
+                            and all(abs((cand_dt - pdt).days) >= min_step for pdt in peer_dts)
+                        ),
+                        None,
+                    ) or next((d for d in effective_dates if not is_sunday_date(d)), None) or get_next_eligible_non_sunday_date(g.get('date'))
+                g['date'] = chosen_date
+
         _enforce_cohort_session_consistency(best_chromosome, cohort_index_groups, effective_sessions)
         # Reassign conflicting hall/faculty if final session repair caused any same-slot overlap
         for idx, g in enumerate(best_chromosome):
@@ -523,7 +626,7 @@ def run_genetic_algorithm(
                 if free_fac:
                     g['facultyId'] = free_fac['id']
 
-        best_fitness, best_hard_conflicts, best_soft_violations = evaluate_chromosome(
+        best_fitness, best_hard_conflicts, best_soft_violations, best_sess_violations = evaluate_chromosome(
             best_chromosome,
             subjects_map,
             halls_map,
@@ -566,6 +669,7 @@ def run_genetic_algorithm(
             'hasCapacityIssue': g.get('hasCapacityIssue', False),
             'hasDepartmentBias': g.get('hasDepartmentBias', False),
             'hasDepartmentWarning': g.get('hasDepartmentWarning', False),
+            'hasSundayViolation': g.get('hasSundayViolation', False),
             'hasDepartmentDateViolation': g.get('hasDepartmentDateViolation', False),
             'hasDepartmentGapViolation': g.get('hasDepartmentGapViolation', False),
             'hasDepartmentIndependenceViolation': g.get('hasDepartmentIndependenceViolation', False),

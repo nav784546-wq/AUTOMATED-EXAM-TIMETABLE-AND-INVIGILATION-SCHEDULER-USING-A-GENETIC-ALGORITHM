@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  CalendarDays,
   Pencil,
   Check,
   X,
@@ -13,13 +14,20 @@ import {
   ShieldCheck,
   ChevronDown,
   FileSpreadsheet,
+  FileText,
 } from 'lucide-react';
 import { downloadTimetableCSV } from '../utils/exportReport.js';
 import { exportDepartmentTimetableToExcel } from '../utils/excelTimetableExport.js';
+import { exportTableToPDF } from '../utils/tableExport.js';
 import { PrintableTimetableView } from './PrintableTimetableView.jsx';
 import { PaginationBar } from './PaginationBar.jsx';
+import { PageHeader } from './ui/PageHeader.jsx';
+import { ViewDetailsModal } from './ui/FormModal.jsx';
 import {
+  SUNDAY_HOLIDAY_LABEL,
   formatDisplayDate,
+  getWeekdayName,
+  isSundayDate,
   parseExamDate,
   validateCompleteExamTimetable,
 } from '../utils/conflictEvaluator.js';
@@ -28,7 +36,12 @@ import {
   getSessionColumnTintClasses,
   getSessionHeaderClasses,
 } from '../utils/sessionStyles.js';
-import { EXAM_SESSIONS, hasExamConflict } from '../utils/scheduleHelpers.js';
+import {
+  EXAM_SESSIONS,
+  enumerateDatesInRange,
+  expandScheduleWithSundayHolidays,
+  hasExamConflict,
+} from '../utils/scheduleHelpers.js';
 import {
   filterScheduleByDepartmentAndBatch,
   resolveItemBatch,
@@ -63,7 +76,8 @@ export const ExamSchedulerView = ({
   const [filterBatch, setFilterBatch] = useState(activeBatchFilter || 'ALL');
   const [filterSubject, setFilterSubject] = useState('ALL');
   const [filterDate, setFilterDate] = useState('ALL');
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'department' | 'print'
+  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'calendar' | 'department' | 'print'
+  const [inspectCalendarExam, setInspectCalendarExam] = useState(null);
 
   useEffect(() => {
     if (activeDepartmentFilter !== undefined) {
@@ -209,6 +223,10 @@ export const ExamSchedulerView = ({
   }, [filterSubject, availableSubjects]);
 
   const availableDates = useMemo(() => {
+    const enumerated = enumerateDatesInRange(schedule, { availableDates: dates }).map(
+      (entry) => entry.iso
+    );
+    if (enumerated.length > 0) return enumerated;
     const set = new Set(dates);
     schedule.forEach((item) => {
       if (item.date) set.add(item.date);
@@ -323,6 +341,7 @@ export const ExamSchedulerView = ({
         subjects,
         departments: deptSourceForExport,
         academicBatch: filterBatch !== 'ALL' ? filterBatch : undefined,
+        availableDates: dates,
       };
 
       if (mode === 'CURRENT' && filterDept !== 'ALL') {
@@ -363,12 +382,113 @@ export const ExamSchedulerView = ({
     );
   };
 
+  const handleQuickPdfExport = () => {
+    const rows = expandScheduleWithSundayHolidays(filteredSchedule, {
+      availableDates: dates,
+    });
+    exportTableToPDF({
+      fileName: 'ExamGrid_Timetable.pdf',
+      title: 'Examination Timetable Schedule',
+      subtitle: `${filteredSchedule.length} scheduled examination(s) · Sundays excluded (HOLIDAY – SUNDAY)`,
+      columns: [
+        { header: 'Date', key: 'dateDisplay' },
+        { header: 'Day', key: 'dayName' },
+        { header: 'Subject / Status', key: 'subjectDisplay' },
+        { header: 'Department', key: 'deptDisplay' },
+        { header: 'Session', key: 'sessionDisplay' },
+        { header: 'Hall', key: 'hallNumber' },
+      ],
+      rows: rows.map((r) => ({
+        dateDisplay: r.dateDisplay || formatDisplayDate(r.date),
+        dayName: r.dayName || getWeekdayName(r.date) || '—',
+        subjectDisplay: r.isHoliday
+          ? SUNDAY_HOLIDAY_LABEL
+          : `${r.subjectCode || ''} - ${r.subjectName || ''}`,
+        deptDisplay: r.isHoliday ? '—' : `${r.department || ''}${r.batch ? ` (${r.batch})` : ''}`,
+        sessionDisplay: r.isHoliday ? '—' : r.session || '—',
+        hallNumber: r.isHoliday ? '—' : r.hallNumber || '—',
+      })),
+    });
+  };
+
+  const calendarWeeks = useMemo(() => {
+    if (availableDates.length === 0) return [];
+    const parsedDates = availableDates
+      .map((iso) => parseExamDate(iso))
+      .filter(Boolean)
+      .sort((a, b) => a.ms - b.ms);
+    if (parsedDates.length === 0) return [];
+    const firstMs = parsedDates[0].ms;
+    const lastMs = parsedDates[parsedDates.length - 1].ms;
+    const firstDay = new Date(firstMs).getUTCDay(); // 0=Sun..6=Sat
+    const mondayOffset = firstDay === 0 ? -6 : 1 - firstDay;
+    const startMs = firstMs + mondayOffset * 86400000;
+    const lastDay = new Date(lastMs).getUTCDay();
+    const sundayOffset = lastDay === 0 ? 0 : 7 - lastDay;
+    const endMs = lastMs + sundayOffset * 86400000;
+
+    const examsByIso = new Map();
+    for (const ex of filteredSchedule) {
+      if (!ex.date) continue;
+      if (!examsByIso.has(ex.date)) examsByIso.set(ex.date, []);
+      examsByIso.get(ex.date).push(ex);
+    }
+
+    const weeks = [];
+    let currentWeek = [];
+    for (let ms = startMs; ms <= endMs; ms += 86400000) {
+      const dt = new Date(ms);
+      const iso = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+      const isSun = dt.getUTCDay() === 0;
+      const inRange = ms >= firstMs && ms <= lastMs;
+      const dayExams = (examsByIso.get(iso) || []).sort(
+        (a, b) => shortSess(a.session) - shortSess(b.session)
+      );
+      currentWeek.push({
+        iso,
+        display: formatDisplayDate(iso),
+        dayNum: dt.getUTCDate(),
+        monthShort: dt.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
+        isSunday: isSun,
+        inRange,
+        exams: dayExams,
+      });
+      if (currentWeek.length === 7) {
+        weeks.push(currentWeek);
+        currentWeek = [];
+      }
+    }
+    if (currentWeek.length > 0) weeks.push(currentWeek);
+    return weeks;
+  }, [availableDates, filteredSchedule]);
+
   const isScheduleValid = Boolean(resolvedValidation?.isValid);
   const validationWarnings = resolvedValidation?.warnings || [];
   const requiredGapDays = resolvedValidation?.policy?.minGapDaysBetweenExams ?? 2;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid' },
+          { label: 'Scheduling & Operations' },
+          { label: 'Visual Exam Scheduler' },
+        ]}
+        title="Visual Examination Scheduler"
+        description="Inspect and edit timetables across Calendar, Date Grid, Department-Wise, and Printable views with Sunday holidays automatically blocked."
+        actions={
+          <button
+            type="button"
+            onClick={handleQuickPdfExport}
+            disabled={filteredSchedule.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer no-print"
+          >
+            <FileText className="w-3.5 h-3.5 text-red-700" />
+            Export PDF
+          </button>
+        }
+      />
+
       {/* Timetable Policy Verification & Finalization Banner */}
       {schedule.length > 0 && (
         <div
@@ -535,7 +655,7 @@ export const ExamSchedulerView = ({
               <option value="ALL">All Dates</option>
               {availableDates.map((d) => (
                 <option key={d} value={d}>
-                  {d}
+                  {isSundayDate(d) ? `${d} (Sun · HOLIDAY)` : d}
                 </option>
               ))}
             </select>
@@ -555,6 +675,19 @@ export const ExamSchedulerView = ({
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
                 Date Grid
+              </button>
+              <button
+                type="button"
+                data-testid="view-mode-calendar-btn"
+                onClick={() => setViewMode('calendar')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                  viewMode === 'calendar'
+                    ? 'bg-white text-blue-700 shadow-sm font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <CalendarDays className="w-3.5 h-3.5" />
+                Calendar
               </button>
               <button
                 type="button"
@@ -725,7 +858,9 @@ export const ExamSchedulerView = ({
                       type="button"
                       data-testid="export-csv-fallback-btn"
                       onClick={() => {
-                        downloadTimetableCSV(filteredSchedule, 'department_exam_timetable.csv');
+                        downloadTimetableCSV(filteredSchedule, 'department_exam_timetable.csv', {
+                          availableDates: dates,
+                        });
                         setExportMenuOpen(false);
                       }}
                       className="w-full text-left px-2 py-1.5 text-[11px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-50 rounded cursor-pointer"
@@ -800,6 +935,7 @@ export const ExamSchedulerView = ({
         <PrintableTimetableView
           schedule={filteredSchedule}
           allScheduleCount={schedule.length}
+          availableDates={dates}
           departmentFilter={filterDept}
           batchFilter={filterBatch}
           timetableConfirmed={timetableConfirmed}
@@ -818,12 +954,20 @@ export const ExamSchedulerView = ({
           {departmentGrouped.map(([dept, items]) => {
             const deptHasViolation = items.some(
               (item) =>
+                item.hasSundayViolation ||
                 item.hasDepartmentDateViolation ||
                 item.hasDepartmentGapViolation ||
                 item.hasDepartmentIndependenceViolation ||
                 item.hasSessionConsistencyViolation
             );
             const deptCohortBadges = cohortSessionsByDept.get(dept) || [];
+            const expandedItems = expandScheduleWithSundayHolidays(items, {
+              availableDates: dates,
+              department: dept,
+            });
+            const realExamIndexById = new Map();
+            items.forEach((ex, i) => realExamIndexById.set(ex.examId, i));
+            const editingSundaySelected = isSundayDate(editValues.date);
             return (
               <div
                 key={dept}
@@ -886,15 +1030,17 @@ export const ExamSchedulerView = ({
                       <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                       <span>{editError}</span>
                     </span>
-                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-red-900 cursor-pointer shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={editAllowOverride}
-                        onChange={(e) => setEditAllowOverride(e.target.checked)}
-                        className="rounded text-red-700"
-                      />
-                      <span>Authorize Override on Next Save</span>
-                    </label>
+                    {!editingSundaySelected && (
+                      <label className="inline-flex items-center gap-1.5 text-xs font-medium text-red-900 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={editAllowOverride}
+                          onChange={(e) => setEditAllowOverride(e.target.checked)}
+                          className="rounded text-red-700"
+                        />
+                        <span>Authorize Override on Next Save</span>
+                      </label>
+                    )}
                   </div>
                 )}
 
@@ -914,12 +1060,48 @@ export const ExamSchedulerView = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {items.map((item, idx) => {
+                      {expandedItems.map((item) => {
+                        if (item.isHoliday) {
+                          return (
+                            <tr
+                              key={`${dept}-${item.examId}`}
+                              data-testid={`dept-sunday-row-${dept}-${item.date}`}
+                              className="bg-red-50 text-red-700 font-semibold"
+                            >
+                              <td className="py-3 px-3 font-mono whitespace-nowrap text-red-700">
+                                <div className="font-semibold text-red-700">
+                                  {formatDisplayDate(item.date)}
+                                </div>
+                                <div className="text-[11px] font-sans font-semibold text-red-600">
+                                  Sunday
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap text-red-700">—</td>
+                              <td className="py-3 px-4 text-red-700 font-semibold">
+                                {SUNDAY_HOLIDAY_LABEL}
+                              </td>
+                              <td className="py-3 px-4 whitespace-nowrap text-red-700">—</td>
+                              <td className="py-3 px-4 text-right font-mono text-red-700">—</td>
+                              <td className="py-3 px-3 whitespace-nowrap text-red-700">—</td>
+                              <td className="py-3 px-3 whitespace-nowrap text-red-700">—</td>
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <span className="inline-flex items-center px-2 py-0.5 rounded border border-red-200 bg-red-100/70 text-[11px] font-semibold text-red-700">
+                                  {SUNDAY_HOLIDAY_LABEL}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right no-print whitespace-nowrap text-red-700">
+                                —
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        const realIdx = realExamIndexById.get(item.examId) ?? 0;
                         const isEditing = editingExamId === item.examId;
                         const timelineInfo = timelineMapByExamId.get(item.examId);
                         let completeGapDays = timelineInfo?.completeGapDaysFromPrev ?? null;
-                        if (completeGapDays === null && idx > 0) {
-                          const prevMs = parseExamDate(items[idx - 1].date)?.ms;
+                        if (completeGapDays === null && realIdx > 0) {
+                          const prevMs = parseExamDate(items[realIdx - 1].date)?.ms;
                           const currMs = parseExamDate(item.date)?.ms;
                           if (prevMs !== undefined && currMs !== undefined) {
                             const diffDays = Math.round((currMs - prevMs) / 86400000);
@@ -928,12 +1110,19 @@ export const ExamSchedulerView = ({
                         }
 
                         const hasConflict = hasExamConflict(item);
+                        const weekdayLabel = getWeekdayName(item.date);
 
                         return (
                           <React.Fragment key={item.examId}>
                             <tr
                               data-testid={`dept-exam-row-${item.subjectCode}`}
-                              className={hasConflict ? 'bg-red-50/40' : 'hover:bg-slate-50/70'}
+                              className={
+                                item.hasSundayViolation
+                                  ? 'bg-red-50 text-red-900'
+                                  : hasConflict
+                                  ? 'bg-red-50/40'
+                                  : 'hover:bg-slate-50/70'
+                              }
                             >
                               <td className="py-3 px-3 font-mono whitespace-nowrap">
                                 {isEditing ? (
@@ -948,6 +1137,11 @@ export const ExamSchedulerView = ({
                                       }
                                       className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                                     />
+                                    {isSundayDate(editValues.date) && (
+                                      <div className="text-[10px] font-sans font-semibold text-red-700 whitespace-normal leading-tight">
+                                        Sundays are mandatory holidays ({SUNDAY_HOLIDAY_LABEL}). Choose another date.
+                                      </div>
+                                    )}
                                     <select
                                       aria-label={`Exam session for ${item.subjectCode}`}
                                       data-testid={`dept-edit-session-${item.subjectCode}`}
@@ -975,6 +1169,17 @@ export const ExamSchedulerView = ({
                                     <div className="font-semibold text-slate-900">
                                       {formatDisplayDate(item.date)}
                                     </div>
+                                    {weekdayLabel && (
+                                      <div
+                                        className={`text-[11px] font-sans ${
+                                          item.hasSundayViolation
+                                            ? 'text-red-700 font-semibold'
+                                            : 'text-slate-500'
+                                        }`}
+                                      >
+                                        {weekdayLabel}
+                                      </div>
+                                    )}
                                     <span
                                       className={`mt-1 inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold ${getSessionBadgeClasses(
                                         item.session
@@ -986,7 +1191,7 @@ export const ExamSchedulerView = ({
                                 )}
                               </td>
                               <td className="py-3 px-4 whitespace-nowrap">
-                                {idx === 0 || completeGapDays === null ? (
+                                {realIdx === 0 || completeGapDays === null ? (
                                   <span className="font-mono text-slate-600">First Exam</span>
                                 ) : item.hasDepartmentDateViolation ? (
                                   <span className="inline-flex items-center gap-1 font-medium text-red-700">
@@ -1078,7 +1283,9 @@ export const ExamSchedulerView = ({
                                 {hasConflict ? (
                                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700 bg-red-50 border border-red-200 px-2 py-0.5 rounded">
                                     <AlertTriangle className="w-3.5 h-3.5" />{' '}
-                                    {item.hasSessionConsistencyViolation
+                                    {item.hasSundayViolation
+                                      ? 'Sunday Violation'
+                                      : item.hasSessionConsistencyViolation
                                       ? 'Mixed Session'
                                       : item.hasDepartmentDateViolation
                                       ? 'Same-Day Violation'
@@ -1145,17 +1352,46 @@ export const ExamSchedulerView = ({
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm no-print">
           {/* Mobile / Tablet Stacked Card Layout */}
           <div className="lg:hidden divide-y divide-slate-200" data-testid="mobile-date-grid">
-            {paginatedGridDates.map((date) => (
-              <div key={date} className="p-4 space-y-3">
+            {paginatedGridDates.map((date) => {
+              const isSunday = isSundayDate(date);
+              const weekday = getWeekdayName(date);
+              const dateExams = filteredSchedule.filter((item) => item.date === date);
+              if (isSunday && dateExams.length === 0) {
+                return (
+                  <div
+                    key={date}
+                    data-testid={`mobile-grid-sunday-${date}`}
+                    className="p-4 space-y-2 bg-red-50 text-red-700 border-l-4 border-red-400"
+                  >
+                    <div className="flex items-center justify-between border-b border-red-200 pb-2">
+                      <span className="font-mono text-xs font-bold text-red-700">
+                        {formatDisplayDate(date)} ({date}) · Sunday
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200">
+                        {SUNDAY_HOLIDAY_LABEL}
+                      </span>
+                    </div>
+                    <div className="py-2.5 px-3 border border-red-200 bg-red-100/60 rounded-lg text-xs font-semibold text-red-700 text-center">
+                      {SUNDAY_HOLIDAY_LABEL} · Session: — · Hall: — · Invigilator: —
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+              <div key={date} className={`p-4 space-y-3 ${isSunday ? 'bg-red-50/70' : ''}`}>
                 <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <span className="font-mono text-xs font-bold text-slate-900">
-                    {formatDisplayDate(date)} ({date})
+                  <span className={`font-mono text-xs font-bold ${isSunday ? 'text-red-700' : 'text-slate-900'}`}>
+                    {formatDisplayDate(date)} ({date}){weekday ? ` · ${weekday}` : ''}
                   </span>
+                  {isSunday && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-100 text-red-700 border border-red-200">
+                      Sunday Violation
+                    </span>
+                  )}
                 </div>
                 {SESSIONS.map((session) => {
-                  const slotExams = filteredSchedule.filter(
-                    (item) => item.date === date && item.session === session
-                  );
+                  const slotExams = dateExams.filter((item) => item.session === session);
                   return (
                     <div key={session} className="space-y-2">
                       <span
@@ -1214,7 +1450,8 @@ export const ExamSchedulerView = ({
                   );
                 })}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           <div className="hidden lg:block overflow-x-auto">
@@ -1236,15 +1473,60 @@ export const ExamSchedulerView = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {paginatedGridDates.map((date) => (
-                  <tr key={date} className="align-top">
-                    <td className="py-4 px-4 font-mono text-xs font-bold text-slate-900 bg-slate-50/50 whitespace-nowrap">
-                      {date}
+                {paginatedGridDates.map((date) => {
+                  const isSunday = isSundayDate(date);
+                  const weekday = getWeekdayName(date);
+                  const dateExams = filteredSchedule.filter((item) => item.date === date);
+                  if (isSunday && dateExams.length === 0) {
+                    return (
+                      <tr
+                        key={date}
+                        data-testid={`grid-sunday-row-${date}`}
+                        className="bg-red-50 text-red-700 font-semibold"
+                      >
+                        <td className="py-4 px-4 font-mono text-xs font-bold text-red-700 bg-red-50 whitespace-nowrap">
+                          <div>{formatDisplayDate(date)}</div>
+                          <div className="text-[11px] font-sans font-semibold text-red-600 mt-0.5">
+                            Sunday ({date})
+                          </div>
+                        </td>
+                        <td
+                          colSpan={SESSIONS.length}
+                          className="py-4 px-4 text-center text-red-700 bg-red-50"
+                        >
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            <span className="text-xs font-bold tracking-wide text-red-700">
+                              {SUNDAY_HOLIDAY_LABEL}
+                            </span>
+                            <span className="text-[11px] font-normal text-red-600">
+                              Session: — · Halls: — · Invigilators: —
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  return (
+                  <tr key={date} className={`align-top ${isSunday ? 'bg-red-50/50' : ''}`}>
+                    <td
+                      className={`py-4 px-4 font-mono text-xs font-bold whitespace-nowrap ${
+                        isSunday ? 'text-red-700 bg-red-50' : 'text-slate-900 bg-slate-50/50'
+                      }`}
+                    >
+                      <div>{formatDisplayDate(date)}</div>
+                      {weekday && (
+                        <div
+                          className={`text-[11px] font-sans mt-0.5 ${
+                            isSunday ? 'font-semibold text-red-600' : 'font-normal text-slate-500'
+                          }`}
+                        >
+                          {weekday} ({date})
+                        </div>
+                      )}
                     </td>
                     {SESSIONS.map((session) => {
-                      const slotExams = filteredSchedule.filter(
-                        (item) => item.date === date && item.session === session
-                      );
+                      const slotExams = dateExams.filter((item) => item.session === session);
 
                       return (
                         <td
@@ -1317,6 +1599,11 @@ export const ExamSchedulerView = ({
                                             }
                                             className="w-full px-2 py-1 text-xs border border-slate-300 rounded bg-white font-mono"
                                           />
+                                          {isSundayDate(editValues.date) && (
+                                            <p className="mt-1 text-[10px] font-semibold text-red-700 leading-tight">
+                                              Sundays are mandatory holidays ({SUNDAY_HOLIDAY_LABEL}).
+                                            </p>
+                                          )}
                                         </div>
                                         <div>
                                           <label
@@ -1400,17 +1687,19 @@ export const ExamSchedulerView = ({
                                         {editError && (
                                           <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-900 space-y-1">
                                             <div className="font-medium">{editError}</div>
-                                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                                              <input
-                                                type="checkbox"
-                                                checked={editAllowOverride}
-                                                onChange={(e) =>
-                                                  setEditAllowOverride(e.target.checked)
-                                                }
-                                                className="rounded text-red-700"
-                                              />
-                                              <span>Authorize Override</span>
-                                            </label>
+                                            {!isSundayDate(editValues.date) && (
+                                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                                <input
+                                                  type="checkbox"
+                                                  checked={editAllowOverride}
+                                                  onChange={(e) =>
+                                                    setEditAllowOverride(e.target.checked)
+                                                  }
+                                                  className="rounded text-red-700"
+                                                />
+                                                <span>Authorize Override</span>
+                                              </label>
+                                            )}
                                           </div>
                                         )}
 
@@ -1464,6 +1753,9 @@ export const ExamSchedulerView = ({
                                     {/* Conflict Flags if any */}
                                     {hasConflict && !isEditing && (
                                       <div className="mt-2 pt-1.5 border-t border-red-200 text-[10px] text-red-700 flex flex-col gap-0.5">
+                                        {item.hasSundayViolation && (
+                                          <span>• Scheduled on Sunday (mandatory holiday)</span>
+                                        )}
                                         {item.hasStudentClash && <span>• Student timetable overlap</span>}
                                         {item.hasInvigilatorConflict && <span>• Invigilator double-booking</span>}
                                         {item.hasCapacityIssue && <span>• Hall capacity exceeded</span>}
@@ -1491,7 +1783,8 @@ export const ExamSchedulerView = ({
                       );
                     })}
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1510,16 +1803,200 @@ export const ExamSchedulerView = ({
         </div>
       )}
 
+      {/* CALENDAR VIEW */}
+      {viewMode === 'calendar' && (
+        <div
+          className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm no-print"
+          data-testid="scheduler-calendar-view"
+        >
+          <div className="px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className="font-semibold text-slate-900">
+              Examination Schedule Calendar ({calendarWeeks.length} week{calendarWeeks.length === 1 ? '' : 's'})
+            </span>
+            <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-700">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-600" />
+                Verified Slot
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-blue-700" />
+                FN Session
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-slate-800" />
+                AN Session
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                Pending Invigilator
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-red-600" />
+                Conflict / Sunday Holiday
+              </span>
+            </div>
+          </div>
+
+          {calendarWeeks.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-500">
+              No dates available in the examination schedule range.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[760px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                    <th className="py-2.5 px-3 w-[14.28%]">Monday</th>
+                    <th className="py-2.5 px-3 w-[14.28%]">Tuesday</th>
+                    <th className="py-2.5 px-3 w-[14.28%]">Wednesday</th>
+                    <th className="py-2.5 px-3 w-[14.28%]">Thursday</th>
+                    <th className="py-2.5 px-3 w-[14.28%]">Friday</th>
+                    <th className="py-2.5 px-3 w-[14.28%]">Saturday</th>
+                    <th className="py-2.5 px-3 w-[14.28%] text-red-700 bg-red-50/70">Sunday (Holiday)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {calendarWeeks.map((week, wIdx) => (
+                    <tr key={wIdx} className="divide-x divide-slate-200 align-top">
+                      {week.map((day) => {
+                        if (day.isSunday) {
+                          return (
+                            <td
+                              key={day.iso}
+                              data-testid={`calendar-sunday-cell-${day.iso}`}
+                              className="p-2.5 min-h-[112px] bg-red-50 text-red-700"
+                            >
+                              <div className="flex items-center justify-between text-xs font-mono font-bold">
+                                <span>{day.dayNum} {day.monthShort}</span>
+                                <span>Sun</span>
+                              </div>
+                              <div className="mt-3 rounded border border-red-200 bg-red-100/70 px-2 py-2 text-[10px] font-bold text-center text-red-700">
+                                {SUNDAY_HOLIDAY_LABEL}
+                              </div>
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td
+                            key={day.iso}
+                            className={`p-2.5 min-h-[112px] align-top ${
+                              day.inRange ? 'bg-white' : 'bg-slate-50/60 opacity-70'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-xs mb-2">
+                              <span className="font-mono font-semibold text-slate-900">
+                                {day.dayNum} {day.monthShort}
+                              </span>
+                              {day.exams.length > 0 && (
+                                <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                  {day.exams.length} exam{day.exams.length === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </div>
+
+                            {day.exams.length === 0 ? (
+                              <div className="text-[11px] text-slate-400 py-2">
+                                {day.inRange ? 'No exam' : ''}
+                              </div>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {day.exams.map((ex) => {
+                                  const hasConflict = hasExamConflict(ex);
+                                  const pendingInv = !ex.invigilatorId && !ex.facultyId;
+                                  const isFN = String(ex.session || '').startsWith('FN');
+                                  return (
+                                    <button
+                                      key={ex.examId}
+                                      type="button"
+                                      onClick={() => setInspectCalendarExam(ex)}
+                                      className={`w-full text-left px-2 py-1.5 rounded border text-[11px] transition-colors cursor-pointer ${
+                                        hasConflict
+                                          ? 'bg-red-50 border-red-300 text-red-900 hover:bg-red-100'
+                                          : pendingInv
+                                          ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
+                                          : isFN
+                                          ? 'bg-blue-50 border-blue-200 text-blue-900 hover:bg-blue-100'
+                                          : 'bg-slate-100 border-slate-300 text-slate-900 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      <div className="flex items-center justify-between gap-1 font-mono font-semibold">
+                                        <span className="truncate">{ex.subjectCode}</span>
+                                        <span>{isFN ? 'FN' : 'AN'}</span>
+                                      </div>
+                                      <div className="truncate font-sans text-[10px] opacity-90">
+                                        {ex.department}
+                                        {ex.batch ? ` (${ex.batch})` : ''} · {ex.hallNumber}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {viewMode !== 'print' && (
         <PrintableTimetableView
           compactPrintOnly
           schedule={filteredSchedule}
           allScheduleCount={schedule.length}
+          availableDates={dates}
           departmentFilter={filterDept}
           batchFilter={filterBatch}
           timetableConfirmed={timetableConfirmed}
         />
       )}
+
+      <ViewDetailsModal
+        open={Boolean(inspectCalendarExam)}
+        title={
+          inspectCalendarExam
+            ? `${inspectCalendarExam.subjectCode} · ${inspectCalendarExam.subjectName}`
+            : ''
+        }
+        subtitle={
+          inspectCalendarExam
+            ? `${formatDisplayDate(inspectCalendarExam.date)} · ${inspectCalendarExam.session}`
+            : ''
+        }
+        onClose={() => setInspectCalendarExam(null)}
+        fields={
+          inspectCalendarExam
+            ? [
+                { label: 'Department', value: inspectCalendarExam.department },
+                {
+                  label: 'Academic Batch',
+                  value: inspectCalendarExam.batch ? `Batch ${inspectCalendarExam.batch}` : '—',
+                  mono: true,
+                },
+                { label: 'Examination Hall', value: inspectCalendarExam.hallNumber, mono: true },
+                {
+                  label: 'Students / Capacity',
+                  value: `${inspectCalendarExam.enrolledCount} / ${inspectCalendarExam.hallCapacity}`,
+                  mono: true,
+                },
+                {
+                  label: 'Invigilator',
+                  value: inspectCalendarExam.invigilatorName || 'Unassigned',
+                },
+                {
+                  label: 'Status',
+                  value: hasExamConflict(inspectCalendarExam) ? 'Conflict Detected' : 'Verified Slot',
+                },
+              ]
+            : []
+        }
+      />
     </div>
   );
 };

@@ -9,6 +9,11 @@ import { EntityManagerView } from '../EntityManagerView.jsx';
 import { SidebarNav } from '../SidebarNav.jsx';
 import { ConflictReportView } from '../ConflictReportView.jsx';
 import { ExamSchedulerView } from '../ExamSchedulerView.jsx';
+import { DashboardSummary } from '../DashboardSummary.jsx';
+import { BatchManagementView } from '../BatchManagementView.jsx';
+import { StudentManagementView } from '../StudentManagementView.jsx';
+import { InvigilatorAllocationView } from '../InvigilatorAllocationView.jsx';
+import { SettingsView } from '../SettingsView.jsx';
 import {
   clearCohortFilter,
   loadCohortFilter,
@@ -614,7 +619,269 @@ describe('Dashboard QA Audit Suite', () => {
     });
     expect(screen.getByText(/Syncs all subjects in BCA/i)).toBeInTheDocument();
   });
+
+  it('13. ConflictDashboard visualizes overlapping sessions, capacity violations, and filters in real time', () => {
+    const conflictSchedule = [
+      {
+        ...SAMPLE_SCHEDULE[0],
+        examId: 'ov-1',
+        subjectCode: 'CS401',
+        subjectName: 'Distributed Systems',
+        department: 'B.Sc. CS',
+        batch: '2024',
+        date: '2026-11-16',
+        session: 'FN (09:30 - 12:30)',
+        hallId: 'hall-small',
+        hallNumber: 'B-202',
+        hallCapacity: 45,
+        enrolledCount: 60,
+        invigilatorId: SAMPLE_FACULTY[0].id,
+        invigilatorName: SAMPLE_FACULTY[0].name,
+        hasCapacityIssue: true,
+        hasHallDoubleBooking: true,
+        hasInvigilatorConflict: false,
+      },
+      {
+        ...SAMPLE_SCHEDULE[0],
+        examId: 'ov-2',
+        subjectCode: 'EC402',
+        subjectName: 'VLSI Design',
+        department: 'ECE',
+        batch: '2024',
+        date: '2026-11-16',
+        session: 'FN (09:30 - 12:30)',
+        hallId: 'hall-small',
+        hallNumber: 'B-202',
+        hallCapacity: 45,
+        enrolledCount: 38,
+        invigilatorId: SAMPLE_FACULTY[1]?.id || SAMPLE_FACULTY[0].id,
+        invigilatorName: SAMPLE_FACULTY[1]?.name || SAMPLE_FACULTY[0].name,
+        hasCapacityIssue: false,
+        hasHallDoubleBooking: true,
+        hasInvigilatorConflict: false,
+      },
+    ];
+
+    render(
+      <ConflictReportView
+        gaResult={{
+          schedule: conflictSchedule,
+          conflicts: {
+            studentClashes: 0,
+            invigilatorConflicts: 0,
+            capacityViolations: 1,
+            hallDoubleBookings: 2,
+            sessionConsistencyViolations: 0,
+            departmentSameDayViolations: 0,
+            departmentGapViolations: 0,
+          },
+        }}
+        halls={[
+          { id: 'hall-small', hallNumber: 'B-202', capacity: 45, available: true },
+          { id: 'hall-big', hallNumber: 'D-105', capacity: 120, available: true },
+        ]}
+        faculty={SAMPLE_FACULTY}
+        onOverrideFaculty={vi.fn()}
+        onUpdateScheduledExam={vi.fn()}
+      />
+    );
+
+    const dashboard = screen.getByTestId('conflict-dashboard');
+    expect(within(dashboard).getByTestId('conflict-dashboard-status-label')).toHaveTextContent(
+      '3 active errors'
+    );
+    expect(within(dashboard).getByTestId('capacity-bar-CS401')).toHaveTextContent('+15 over');
+    expect(within(dashboard).getByTestId('slot-cell-2026-11-16-FN')).toHaveTextContent('1 hall clash');
+
+    fireEvent.click(within(dashboard).getByTestId('conflict-filter-capacity'));
+    expect(within(dashboard).getByTestId('conflict-issue-row-CS401')).toBeInTheDocument();
+    expect(within(dashboard).queryByTestId('conflict-issue-row-EC402')).not.toBeInTheDocument();
+  });
+
+  it('14. DashboardSummary renders 4 primary KPIs and 6 secondary KPIs cleanly', () => {
+    render(
+      <DashboardSummary
+        totalStudents={120}
+        activeDepartments={4}
+        totalBatches={3}
+        totalSubjects={18}
+        scheduledExams={12}
+        totalFaculty={16}
+        availableClassrooms={8}
+        totalClassrooms={10}
+        pendingInvigilations={2}
+        hallUtilizationRate={78}
+        totalHardViolations={0}
+        bestFitness={985}
+        convergedAtGeneration={24}
+        executionTimeMs={48}
+        workloadStdDev={0.3}
+      />
+    );
+
+    const primary = screen.getByTestId('primary-kpi-row');
+    expect(within(primary).getByTestId('kpi-card-schedule-integrity')).toHaveTextContent('0 Conflicts');
+    expect(within(primary).getByTestId('kpi-card-scheduled-exams')).toHaveTextContent('12');
+    expect(within(primary).getByTestId('kpi-card-hall-utilization')).toHaveTextContent('78%');
+    expect(within(primary).getByTestId('kpi-card-pending-invigilations')).toHaveTextContent('2');
+
+    const secondary = screen.getByTestId('secondary-kpi-grid');
+    expect(within(secondary).getByText('Total Students')).toBeInTheDocument();
+    expect(within(secondary).getByText('Active Departments')).toBeInTheDocument();
+    expect(within(secondary).getByText('Total Academic Batches')).toBeInTheDocument();
+    expect(within(secondary).getByText('Total Faculty')).toBeInTheDocument();
+    expect(within(secondary).getByText('Available Examination Halls')).toBeInTheDocument();
+    expect(within(secondary).getByText('Total Subjects')).toBeInTheDocument();
+  });
+
+  it('15. SidebarNav supports desktop collapse toggle and all navigation entries', () => {
+    const onToggleCollapse = vi.fn();
+    const onSelectTab = vi.fn();
+    const navItems = [
+      { id: 'overview', label: 'Examination Control Overview', group: 'Overview', icon: () => <span /> },
+      { id: 'batches', label: 'Batch Management', group: 'Academic Setup', icon: () => <span /> },
+      { id: 'students', label: 'Student Management', group: 'Academic Setup', icon: () => <span /> },
+      { id: 'invigilators', label: 'Invigilator Allocation', group: 'Scheduling & Operations', icon: () => <span /> },
+      { id: 'settings', label: 'Settings', group: 'Administration', icon: () => <span /> },
+    ];
+
+    const { rerender } = render(
+      <SidebarNav
+        navItems={navItems}
+        activeTab="overview"
+        onSelectTab={onSelectTab}
+        departments={SAMPLE_DEPARTMENTS}
+        batches={['2024', '2025']}
+        subjects={SAMPLE_SUBJECTS}
+        collapsed={false}
+        onToggleCollapse={onToggleCollapse}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('sidebar-collapse-btn'));
+    expect(onToggleCollapse).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SidebarNav
+        navItems={navItems}
+        activeTab="overview"
+        onSelectTab={onSelectTab}
+        departments={SAMPLE_DEPARTMENTS}
+        batches={['2024', '2025']}
+        subjects={SAMPLE_SUBJECTS}
+        collapsed={true}
+        onToggleCollapse={onToggleCollapse}
+      />
+    );
+
+    expect(screen.getByTestId('sidebar-expand-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('nav-batches'));
+    expect(onSelectTab).toHaveBeenCalledWith('batches');
+  });
+
+  it('16. BatchManagementView, StudentManagementView, InvigilatorAllocationView, and SettingsView function cleanly', async () => {
+    const onAddBatch = vi.fn().mockResolvedValue(true);
+    const onOverrideFaculty = vi.fn();
+    const onSaveConfig = vi.fn().mockResolvedValue(true);
+
+    const { unmount } = render(
+      <BatchManagementView
+        batches={['2024', '2025']}
+        departments={['BCA']}
+        subjects={[{ id: 's1', code: 'CS1', name: 'Python', department: 'BCA', batch: '2024' }]}
+        students={[{ id: 'st1', regNo: '24BCA01', name: 'Asha', department: 'BCA', batch: '2024' }]}
+        schedule={[]}
+        onAddBatch={onAddBatch}
+        onEditBatch={vi.fn()}
+        onDeleteBatch={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('batch-add-open-btn'));
+    expect(screen.getByText('Add Academic Batch')).toBeInTheDocument();
+    unmount();
+
+    const { unmount: unmountStudents } = render(
+      <StudentManagementView
+        departments={['BCA']}
+        batches={['2024', '2025']}
+        sectionsByDept={{ BCA: ['Section A', 'Section B'] }}
+        subjects={[{ id: 's1', code: 'CS101', name: 'Python', department: 'BCA', batch: '2024' }]}
+        students={[
+          { id: 'st1', regNo: '24BCA01', name: 'Asha', department: 'BCA', batch: '2024', section: 'Section A' },
+        ]}
+        onAddStudent={vi.fn()}
+        onUpdateStudent={vi.fn()}
+        onDeleteStudent={vi.fn()}
+      />
+    );
+    expect(screen.getByText('24BCA01')).toBeInTheDocument();
+    expect(screen.getByText('CS101')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('student-add-open-btn'));
+    expect(screen.getByText('Auto-Assigned Subjects (1)')).toBeInTheDocument();
+    unmountStudents();
+
+    const { unmount: unmountInv } = render(
+      <InvigilatorAllocationView
+        schedule={SAMPLE_SCHEDULE}
+        faculty={SAMPLE_FACULTY}
+        departments={SAMPLE_DEPARTMENTS}
+        onOverrideFaculty={onOverrideFaculty}
+      />
+    );
+    expect(screen.getByTestId('invigilator-allocation-view')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Assign invigilator for CS501/i), {
+      target: { value: 'f-2' },
+    });
+    expect(onOverrideFaculty).toHaveBeenCalledWith('ex-2', 'f-2');
+    unmountInv();
+
+    render(
+      <SettingsView
+        config={{ populationSize: 40, generations: 60, mutationRate: 0.15, constraintConfig: { minGapDaysBetweenExams: 2 } }}
+        savedConfig={{ populationSize: 40, generations: 60, mutationRate: 0.15 }}
+        onChangeConfig={vi.fn()}
+        onSaveConfig={onSaveConfig}
+      />
+    );
+    expect(screen.getByTestId('settings-view')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('settings-save-btn'));
+    expect(onSaveConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('17. ExamSchedulerView Calendar mode blocks Sundays as red HOLIDAY – SUNDAY cells', () => {
+    render(
+      <ExamSchedulerView
+        departments={['BCA']}
+        batches={['2024']}
+        dates={['2026-12-12', '2026-12-13', '2026-12-14']}
+        halls={SAMPLE_HALLS}
+        faculty={SAMPLE_FACULTY}
+        subjects={[]}
+        students={[]}
+        schedule={[
+          {
+            ...SAMPLE_SCHEDULE[0],
+            examId: 'cal-1',
+            subjectCode: 'TAM',
+            subjectName: 'Tamil',
+            department: 'BCA',
+            batch: '2024',
+            date: '2026-12-14',
+            session: 'FN (09:30 - 12:30)',
+          },
+        ]}
+        onUpdateScheduledExam={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('view-mode-calendar-btn'));
+    const calendar = screen.getByTestId('scheduler-calendar-view');
+    expect(calendar).toBeInTheDocument();
+    const sundayCell = within(calendar).getByTestId('calendar-sunday-cell-2026-12-13');
+    expect(sundayCell).toHaveTextContent(/HOLIDAY\s*[–-]\s*SUNDAY/i);
+  });
 });
+
 
 
 

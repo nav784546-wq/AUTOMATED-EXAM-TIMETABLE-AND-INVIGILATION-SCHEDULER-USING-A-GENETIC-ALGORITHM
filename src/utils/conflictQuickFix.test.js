@@ -416,3 +416,53 @@ test('suggestQuickFixesForExam rejects session changes that mix FN/AN within the
   }
 });
 
+test('suggestQuickFixesForExam and buildBatchAutoResolvePlan exclude Sundays and move Sunday exams off Sunday', () => {
+  const sundaySchedule = [
+    {
+      examId: 'sun-1',
+      subjectId: 's1',
+      subjectCode: 'AIDS301',
+      subjectName: 'Applied Data Systems',
+      department: 'BCA (AI & DS)',
+      batch: '2024',
+      semester: 3,
+      enrolledCount: 58,
+      date: '2026-12-13',
+      session: 'AN (14:00 - 17:00)',
+      hallId: 'h1',
+      hallNumber: 'D-105',
+      hallCapacity: 120,
+      invigilatorId: 'f1',
+      invigilatorName: 'Prof. Deepika Iyer',
+      hasSundayViolation: true,
+    },
+  ];
+
+  const suggestions = suggestQuickFixesForExam({
+    targetExam: sundaySchedule[0],
+    schedule: sundaySchedule,
+    subjects,
+    students: [],
+    halls,
+    faculty,
+    availableDates: ['2026-12-13', '2026-12-14', '2026-12-20'],
+  });
+
+  assert.ok(suggestions.length > 0);
+  assert.ok(suggestions.every((s) => new Date(`${s.toDate}T00:00:00Z`).getUTCDay() !== 0));
+  assert.equal(suggestions[0].isConflictFree, true);
+  assert.equal(suggestions[0].toDate, '2026-12-14');
+
+  const plan = buildBatchAutoResolvePlan({
+    schedule: sundaySchedule,
+    subjects,
+    students: [],
+    halls,
+    faculty,
+    availableDates: ['2026-12-13', '2026-12-14', '2026-12-20'],
+  });
+  assert.equal(plan.beforeConflicts.sundayViolations, 1);
+  assert.equal(plan.afterConflicts.sundayViolations, 0);
+  assert.equal(plan.afterConflicts.totalHardViolations, 0);
+});
+

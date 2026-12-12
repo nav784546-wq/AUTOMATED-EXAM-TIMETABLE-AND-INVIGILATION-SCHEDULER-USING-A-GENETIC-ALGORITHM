@@ -51,6 +51,7 @@ try {
           invigilatorConflicts: evaluated.conflicts.invigilatorConflicts,
           capacityViolations: evaluated.conflicts.capacityViolations,
           hallDoubleBookings: evaluated.conflicts.hallDoubleBookings,
+          sundayViolations: evaluated.conflicts.sundayViolations,
           departmentSameDayViolations: evaluated.conflicts.departmentSameDayViolations,
           departmentGapViolations: evaluated.conflicts.departmentGapViolations,
           departmentIndependenceViolations: evaluated.conflicts.departmentIndependenceViolations,

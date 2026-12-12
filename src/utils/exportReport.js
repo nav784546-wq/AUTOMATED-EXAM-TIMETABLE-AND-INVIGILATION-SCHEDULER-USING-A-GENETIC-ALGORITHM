@@ -1,8 +1,11 @@
 import { extractRawScheduleDate, formatExcelDateDDMMYYYY } from './excelTimetableExport.js';
+import { SUNDAY_HOLIDAY_LABEL, getWeekdayName } from './conflictEvaluator.js';
+import { expandScheduleWithSundayHolidays } from './scheduleHelpers.js';
 
-export function buildTimetableCSV(schedule) {
+export function buildTimetableCSV(schedule = [], options = {}) {
   const headers = [
     'Date',
+    'Day',
     'Session',
     'Subject Code',
     'Subject Name',
@@ -25,17 +28,52 @@ export function buildTimetableCSV(schedule) {
     return str;
   };
 
-  const rows = schedule.map((item) => {
+  const expandedSchedule =
+    options?.includeSundayHolidays === false
+      ? schedule
+      : expandScheduleWithSundayHolidays(schedule, {
+          availableDates: options?.availableDates,
+        });
+
+  const rows = expandedSchedule.map((item) => {
+    const rawDate = extractRawScheduleDate(item);
+    const formattedDate = formatExcelDateDDMMYYYY(rawDate) || String(rawDate ?? '');
+    if (item.isHoliday) {
+      return [
+        formattedDate,
+        'Sunday',
+        '—',
+        '—',
+        SUNDAY_HOLIDAY_LABEL,
+        item.department || '—',
+        '—',
+        '—',
+        '—',
+        '—',
+        '—',
+        '—',
+        '—',
+        SUNDAY_HOLIDAY_LABEL,
+      ]
+        .map(escapeCell)
+        .join(',');
+    }
+
     const hasConflict =
+      item.hasSundayViolation ||
       item.hasStudentClash ||
       item.hasInvigilatorConflict ||
       item.hasCapacityIssue ||
-      item.hasHallDoubleBooking;
-    const rawDate = extractRawScheduleDate(item);
-    const formattedDate = formatExcelDateDDMMYYYY(rawDate) || String(rawDate ?? '');
+      item.hasHallDoubleBooking ||
+      item.hasDepartmentDateViolation ||
+      item.hasDepartmentGapViolation ||
+      item.hasDepartmentIndependenceViolation ||
+      item.hasSessionConsistencyViolation;
+    const dayName = getWeekdayName(rawDate) || '—';
 
     return [
       formattedDate,
+      dayName,
       item.session,
       item.subjectCode,
       item.subjectName,
@@ -47,7 +85,11 @@ export function buildTimetableCSV(schedule) {
       item.hallCapacity,
       item.invigilatorName,
       item.invigilatorDept,
-      hasConflict ? 'Conflict Detected' : 'Conflict-Free',
+      item.hasSundayViolation
+        ? 'Sunday Holiday Violation'
+        : hasConflict
+        ? 'Conflict Detected'
+        : 'Conflict-Free',
     ]
       .map(escapeCell)
       .join(',');
@@ -56,8 +98,12 @@ export function buildTimetableCSV(schedule) {
   return '\uFEFF' + [headers.join(','), ...rows].join('\n');
 }
 
-export function downloadTimetableCSV(schedule, filename = 'exam_timetable_report.csv') {
-  const csv = buildTimetableCSV(schedule);
+export function downloadTimetableCSV(
+  schedule,
+  filename = 'exam_timetable_report.csv',
+  options = {}
+) {
+  const csv = buildTimetableCSV(schedule, options);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

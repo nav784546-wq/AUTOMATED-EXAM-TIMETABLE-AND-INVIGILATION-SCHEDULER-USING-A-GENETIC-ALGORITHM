@@ -1,8 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Pencil, Trash2, Check, X, Search } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Check,
+  X,
+  Search,
+  FileSpreadsheet,
+  FileText,
+} from 'lucide-react';
+import { PageHeader } from './ui/PageHeader.jsx';
+import { SortableHeader } from './ui/SortableHeader.jsx';
+import { PaginationBar } from './PaginationBar.jsx';
+import {
+  exportTableToExcel,
+  exportTableToPDF,
+  sortTableRows,
+  toggleSortState,
+} from '../utils/tableExport.js';
 
 export const HallManagementView = ({
-  halls,
+  halls = [],
   onAddHall,
   onUpdateHall,
   onToggleHall,
@@ -15,6 +33,9 @@ export const HallManagementView = ({
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [sortState, setSortState] = useState({ key: 'hallNumber', direction: 'asc' });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const [editingId, setEditingId] = useState(null);
   const [editValues, setEditValues] = useState({
@@ -26,16 +47,27 @@ export const HallManagementView = ({
 
   const filteredHalls = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return halls.filter((h) => {
+    const list = halls.filter((h) => {
       if (statusFilter === 'AVAILABLE' && !h.available) return false;
       if (statusFilter === 'UNAVAILABLE' && h.available) return false;
       if (!q) return true;
       return (
-        h.hallNumber.toLowerCase().includes(q) ||
-        h.building.toLowerCase().includes(q)
+        String(h.hallNumber || '').toLowerCase().includes(q) ||
+        String(h.building || '').toLowerCase().includes(q)
       );
     });
-  }, [halls, search, statusFilter]);
+    return sortTableRows(list, sortState, {
+      hallNumber: (h) => h.hallNumber || '',
+      building: (h) => h.building || '',
+      capacity: (h) => Number(h.capacity || 0),
+      available: (h) => (h.available ? 'Available' : 'Unavailable'),
+    });
+  }, [halls, search, statusFilter, sortState]);
+
+  const pagedHalls = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredHalls.slice(start, start + pageSize);
+  }, [filteredHalls, page, pageSize]);
 
   const totalCapacity = useMemo(
     () => halls.filter((h) => h.available).reduce((sum, h) => sum + h.capacity, 0),
@@ -79,13 +111,80 @@ export const HallManagementView = ({
     }
   };
 
+  const handleExportExcel = () => {
+    exportTableToExcel({
+      fileName: 'ExamGrid_Halls.xlsx',
+      sheetName: 'Examination Halls',
+      columns: [
+        { header: 'Hall Number', key: 'hallNumber', width: 18 },
+        { header: 'Building / Block', key: 'building', width: 28 },
+        { header: 'Seating Capacity', key: 'capacity', width: 18 },
+        { header: 'Status', key: 'statusLabel', width: 16 },
+      ],
+      rows: filteredHalls.map((h) => ({
+        ...h,
+        statusLabel: h.available ? 'Available' : 'Unavailable',
+      })),
+    });
+  };
+
+  const handleExportPDF = () => {
+    exportTableToPDF({
+      fileName: 'ExamGrid_Halls.pdf',
+      title: 'Examination Hall Inventory',
+      subtitle: `${filteredHalls.length} hall(s) · Total available capacity: ${totalCapacity} seats`,
+      columns: [
+        { header: 'Hall Number', key: 'hallNumber' },
+        { header: 'Building / Block', key: 'building' },
+        { header: 'Capacity', key: 'capacity' },
+        { header: 'Status', key: 'statusLabel' },
+      ],
+      rows: filteredHalls.map((h) => ({
+        ...h,
+        statusLabel: h.available ? 'Available' : 'Unavailable',
+      })),
+    });
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <PageHeader
+        breadcrumbs={[
+          { label: 'ExamGrid' },
+          { label: 'Academic Setup' },
+          { label: 'Examination Hall Management' },
+        ]}
+        title="Examination Hall Management"
+        description="Configure examination rooms, seating capacities, and room availability for automated hall allocation."
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              disabled={filteredHalls.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Export Excel
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              disabled={filteredHalls.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+            >
+              <FileText className="w-3.5 h-3.5 text-red-700" />
+              Export PDF
+            </button>
+          </>
+        }
+      />
+
       {/* Add Hall Form */}
       <div className="bg-white border border-slate-200 rounded-xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Add Examination Hall</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Add Examination Hall</h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Configure hall numbers, seating capacity, and availability for automated allocation.
             </p>
@@ -173,7 +272,10 @@ export const HallManagementView = ({
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
                 placeholder="Search hall or building..."
                 aria-label="Search examination halls"
                 className="pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
@@ -182,7 +284,10 @@ export const HallManagementView = ({
 
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
               aria-label="Filter halls by availability"
               className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
             >
@@ -197,26 +302,51 @@ export const HallManagementView = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-h-[540px]">
           <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-3 px-4">Hall Number</th>
-                <th className="py-3 px-4">Building / Block</th>
-                <th className="py-3 px-4 text-right">Seating Capacity</th>
-                <th className="py-3 px-4">Availability</th>
+            <thead className="sticky top-0 z-10 bg-slate-50 shadow-[inset_0_-1px_0_0_#e2e8f0]">
+              <tr className="text-xs font-medium text-slate-600">
+                <SortableHeader
+                  label="Hall Number"
+                  sortKey="hallNumber"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Building / Block"
+                  sortKey="building"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Seating Capacity"
+                  sortKey="capacity"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  align="right"
+                  className="py-3 px-4"
+                />
+                <SortableHeader
+                  label="Availability"
+                  sortKey="available"
+                  sortState={sortState}
+                  onSort={(k) => setSortState((prev) => toggleSortState(prev, k))}
+                  className="py-3 px-4"
+                />
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 text-sm">
-              {filteredHalls.length === 0 ? (
+              {pagedHalls.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-sm text-slate-500">
                     No examination halls match the current filter.
                   </td>
                 </tr>
               ) : (
-                filteredHalls.map((hall) => {
+                pagedHalls.map((hall) => {
                   const isEditing = editingId === hall.id;
                   return (
                     <tr key={hall.id} className="hover:bg-slate-50">
@@ -343,6 +473,15 @@ export const HallManagementView = ({
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          totalItems={filteredHalls.length}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={setPageSize}
+          itemLabel="halls"
+        />
       </div>
     </div>
   );
