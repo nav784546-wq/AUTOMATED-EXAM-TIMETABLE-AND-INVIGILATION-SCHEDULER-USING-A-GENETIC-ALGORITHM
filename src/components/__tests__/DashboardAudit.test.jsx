@@ -14,6 +14,7 @@ import { BatchManagementView } from '../BatchManagementView.jsx';
 import { StudentManagementView } from '../StudentManagementView.jsx';
 import { InvigilatorAllocationView } from '../InvigilatorAllocationView.jsx';
 import { SettingsView } from '../SettingsView.jsx';
+import { ProjectPresentationView } from '../ProjectPresentationView.jsx';
 import {
   clearCohortFilter,
   loadCohortFilter,
@@ -880,7 +881,69 @@ describe('Dashboard QA Audit Suite', () => {
     const sundayCell = within(calendar).getByTestId('calendar-sunday-cell-2026-12-13');
     expect(sundayCell).toHaveTextContent(/HOLIDAY\s*[–-]\s*SUNDAY/i);
   });
+
+  it('18. ProjectPresentationView supports slide navigation, speaker notes, overview grid, fullscreen viewer, and exports', () => {
+    const createUrlOrig = URL.createObjectURL;
+    const revokeUrlOrig = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-presentation');
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      render(<ProjectPresentationView onNavigate={vi.fn()} />);
+
+      expect(screen.getByTestId('presentation-slide-counter')).toHaveTextContent('Slide 1 / 12');
+      expect(screen.getByTestId('presentation-slide-stage')).toHaveTextContent(
+        /Automated Examination Management/i
+      );
+
+      // Next button advances to Slide 2
+      fireEvent.click(screen.getByTestId('presentation-next-btn'));
+      expect(screen.getByTestId('presentation-slide-counter')).toHaveTextContent('Slide 2 / 12');
+      expect(screen.getByTestId('presentation-slide-stage')).toHaveTextContent(
+        /Problem Statement & Project Objectives/i
+      );
+
+      // Toggle Speaker Notes off and on
+      expect(screen.getByTestId('presentation-speaker-notes')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('presentation-toggle-notes-btn'));
+      expect(screen.queryByTestId('presentation-speaker-notes')).not.toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('presentation-toggle-notes-btn'));
+      expect(screen.getByTestId('presentation-speaker-notes')).toBeInTheDocument();
+
+      // Overview Grid jump to Slide 7
+      fireEvent.click(screen.getByTestId('presentation-mode-grid-btn'));
+      expect(screen.getByTestId('presentation-grid-view')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('presentation-grid-card-7'));
+      expect(screen.getByTestId('presentation-slide-counter')).toHaveTextContent('Slide 7 / 12');
+      expect(screen.getByTestId('presentation-slide-stage')).toHaveTextContent(
+        /Genetic Algorithm Engine & Hard Constraints/i
+      );
+
+      // Fullscreen theater mode open + advance + close
+      fireEvent.click(screen.getByTestId('presentation-fullscreen-btn'));
+      const overlay = screen.getByTestId('presentation-fullscreen-overlay');
+      expect(overlay).toBeInTheDocument();
+      fireEvent.click(within(overlay).getByTestId('presentation-fs-next-btn'));
+      expect(within(overlay).getAllByText('8 / 12').length).toBeGreaterThanOrEqual(1);
+      fireEvent.click(within(overlay).getByTestId('presentation-exit-fullscreen-btn'));
+      expect(screen.queryByTestId('presentation-fullscreen-overlay')).not.toBeInTheDocument();
+
+      // Export Markdown & HTML downloads trigger cleanly
+      fireEvent.click(screen.getByTestId('export-presentation-md-btn'));
+      expect(screen.getByTestId('presentation-export-status')).toHaveTextContent(
+        /examgrid_project_presentation\.md/i
+      );
+      fireEvent.click(screen.getByTestId('export-presentation-html-btn'));
+      expect(screen.getByTestId('presentation-export-status')).toHaveTextContent(
+        /examgrid_interactive_slideshow\.html/i
+      );
+    } finally {
+      URL.createObjectURL = createUrlOrig;
+      URL.revokeObjectURL = revokeUrlOrig;
+    }
+  });
 });
+
 
 
 

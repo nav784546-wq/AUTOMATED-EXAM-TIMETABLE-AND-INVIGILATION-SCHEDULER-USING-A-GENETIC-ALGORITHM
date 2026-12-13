@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, FileDown, FileSpreadsheet, Printer, Search, Table2 } from 'lucide-react';
+import { Download, FileDown, FileSpreadsheet, Presentation, Printer, Search, Table2 } from 'lucide-react';
 import { downloadTimetableCSV } from '../utils/exportReport.js';
 import {
   exportDepartmentTimetableToExcel,
@@ -129,6 +129,19 @@ export const ReportsExportView = ({
         onNavigate={onNavigate}
         title="Reports & Timetable Exports"
         description="Filter examination timetables by department, academic batch, or exam date and export print-ready PDF, Excel, or CSV reports."
+        actions={
+          onNavigate ? (
+            <button
+              type="button"
+              data-testid="reports-open-presentation-btn"
+              onClick={() => onNavigate('presentation')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Presentation className="w-3.5 h-3.5 text-blue-700" />
+              Project Slideshow
+            </button>
+          ) : null
+        }
       />
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4 no-print">
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">

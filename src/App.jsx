@@ -25,6 +25,7 @@ import {
   Square,
   UserCog,
   Settings,
+  Presentation,
 } from 'lucide-react';
 import { LoginScreen } from './components/LoginScreen.jsx';
 import { ResetPassword } from './components/auth/ResetPassword.jsx';
@@ -109,6 +110,11 @@ const InvigilatorAllocationView = lazy(() =>
 const SettingsView = lazy(() =>
   import('./components/SettingsView.jsx').then((m) => ({ default: m.SettingsView }))
 );
+const ProjectPresentationView = lazy(() =>
+  import('./components/ProjectPresentationView.jsx').then((m) => ({
+    default: m.ProjectPresentationView,
+  }))
+);
 
 const PAGE_TITLES = {
   overview: 'Examination Control Overview',
@@ -124,6 +130,7 @@ const PAGE_TITLES = {
   ga: 'Genetic Algorithm Scheduler',
   conflicts: 'Conflict Report & Overrides',
   reports: 'Reports and Exports',
+  presentation: 'Project Presentation',
   entities: 'Academic Data Registry',
   'admin-management': 'Admin Management',
   settings: 'Settings',
@@ -472,6 +479,7 @@ export default function App() {
       { id: 'ga', group: 'Scheduling & Operations', label: 'GA Scheduler', icon: <Cpu className="w-4 h-4" /> },
       { id: 'conflicts', group: 'Scheduling & Operations', label: 'Conflict Report', icon: <AlertTriangle className="w-4 h-4" /> },
       { id: 'reports', group: 'Administration', label: 'Reports & Exports', icon: <FileSpreadsheet className="w-4 h-4" /> },
+      { id: 'presentation', group: 'Administration', label: 'Project Presentation', icon: <Presentation className="w-4 h-4" /> },
       { id: 'entities', group: 'Administration', label: 'Bulk Data Manager', icon: <Database className="w-4 h-4" /> },
       { id: 'admin-management', group: 'Administration', label: 'Admin Management', icon: <UserCog className="w-4 h-4" /> },
       { id: 'settings', group: 'Administration', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
@@ -966,6 +974,10 @@ export default function App() {
                     onSaveConfig={handleSaveGAConfig}
                     onNavigate={setActiveTab}
                   />
+                )}
+
+                {activeTab === 'presentation' && (
+                  <ProjectPresentationView onNavigate={setActiveTab} />
                 )}
               </Suspense>
             )}
