@@ -15,6 +15,32 @@
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased">
     <div id="root"></div>
+    <script>
+      (function () {
+        if (window.parent !== window && window.location.search.indexOf('streamlitUrl=') !== -1) {
+          var notifyReady = function () {
+            window.parent.postMessage(
+              { isStreamlitMessage: true, type: 'streamlit:componentReady', apiVersion: 1 },
+              '*'
+            );
+          };
+          var syncHeight = function () {
+            var h = Math.max(880, document.documentElement ? document.documentElement.scrollHeight : 880);
+            window.parent.postMessage(
+              { isStreamlitMessage: true, type: 'streamlit:setFrameHeight', height: h },
+              '*'
+            );
+          };
+          window.addEventListener('load', function () {
+            notifyReady();
+            syncHeight();
+            if (typeof ResizeObserver !== 'undefined' && document.body) {
+              new ResizeObserver(syncHeight).observe(document.body);
+            }
+          });
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
